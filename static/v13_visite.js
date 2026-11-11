@@ -31,18 +31,21 @@ function card(title,icon,rows){
  }
  return `<section class="proGroup editableCard"><h3 contenteditable="true" spellcheck="true">${icon} ${title}</h3>${rows.map(([k,v])=>{const announced=k==='Surface annoncée / dictée',num=announced?String(v).replace(/\s*m²\s*$/i,''):v;return `<div class="proRow"><span contenteditable="true" spellcheck="true">${E(k)}</span><strong${announced?' class="fixedM2"':''}>${announced?`<span contenteditable="true" spellcheck="true">${E(num)}</span><em> m²</em>`:`<span contenteditable="true" spellcheck="true">${E(v)}</span>`}</strong><button type="button" class="rowDelete" title="Supprimer">×</button></div>`}).join('')}<button type="button" class="addTextRow miniEditBtn">＋ Ajouter une ligne</button></section>`;
 }
+// Un marqueur d'adresse termine le nom même sans ponctuation dans la dictée.
+const addressLabel = /\b(?:l['’]\s*)?adresse(?:\s+(?:du\s+bien|de\s+la\s+maison))?\b/iu;
 function owner(t){
+ t=t.replaceAll(new RegExp(addressLabel.source, 'giu'), ', adresse');
  let m=t.match(/\b(?:les\s+)?consorts?\s+([\p{L}'’-]+)/iu);
  if(m)return 'Consorts '+m[1].replace(/^./,c=>c.toUpperCase());
  m=t.match(/\bfamille\s+([\p{L}'’-]+)/iu); if(m)return 'Famille '+m[1].replace(/^./,c=>c.toUpperCase());
- m=t.match(/(?:propri[ée]taire(?:s)?|chez|pour|au\s+nom\s+de)\s+(monsieur et madame|monsieur|madame|m\. et mme|m\.|mme)\s+([\p{L}'’-]+)(?:\s+([\p{L}'’-]+))?/iu);
+ m=t.match(/(?:^|(?:propri[ée]taire(?:s)?|chez|pour|au\s+nom\s+de)\s+)(monsieur et madame|monsieur|madame|m\. et mme|m\.|mme)\s+([\p{L}'’-]+)(?:\s+([\p{L}'’-]+))?/iu);
  if(m)return [m[1],m[2],(/^(?:au|à|de|dans|une|un|la|le|maison|adresse|téléphone)$/i.test(m[3]||'')?'':m[3])].filter(Boolean).join(' ');
  m=t.match(/(?:\bpropri[ée]taire(?:s)?\s*(?:(?:est|sont)\s+|:\s*)?|\bappartient\s+[àa]\s+)([\p{L}'’-]+(?:\s+[\p{L}'’-]+){0,3}?)(?=\s*(?:[,.;!?]|$|\b(?:t[ée]l[ée]phone|adresse|maison|appartement|villa|immeuble|studio|terrain)\b))/iu);
  if(m)return clean(m[1]);
  return '';
 }
 function ownerNameParts(value){
- const t=clean(value).replace(/\s+(?:l['’]|d['’]|le|la|les|il|elle)$/iu,'').replace(/^(?:monsieur et madame|monsieur|madame|m\. et mme|m\.|mme)\s+/iu,'').trim();
+ const t=clean(value).split(addressLabel,1)[0].trim().replace(/\s+(?:l['’]|d['’]|le|la|les|il|elle)$/iu,'').replace(/^(?:monsieur et madame|monsieur|madame|m\. et mme|m\.|mme)\s+/iu,'').trim();
  if(/^(?:consorts?|famille)\s+/i.test(t))return {nom:t,prenom:''};
  const parts=t.split(/\s+/).filter(Boolean);
  if(parts.length<2)return {nom:t,prenom:''};
@@ -126,21 +129,22 @@ function cad(t){
  m=s.match(/\bparcelle\s+([a-z]{1,3})\s+(\d{1,4})\b/i);
  return m?{section:m[1].toUpperCase(),parcel:m[2]}:{section:'',parcel:''};
 }
-function addressV1310(t){
+function explicitDictatedAddress(t){
  const text=clean(t);
  // Repère d'abord un CP + une commune, puis remonte jusqu'au début de l'adresse.
  // Cela évite qu'un téléphone ou le nom du propriétaire soit absorbé par l'adresse.
- const cpRx=/\b(\d{5})\s+([\p{L}][\p{L}'’ -]{1,60}?)(?=\s+(?:section|parcelle|cadastre|cadastrale)\b|[,.;!?]|$)/giu;
+ const cpRx=/\b(\d{5})\s+(?:[àa]\s+|sur\s+)?([\p{L}][\p{L}'’ -]{1,60}?)(?=\s+(?:section|parcelle|cadastre|cadastrale|villa|maison|appartement|immeuble|studio|terrain|il\s+s['’]agit)\b|[,.;!?]|$)/giu;
  const cps=[...text.matchAll(cpRx)];
  for(const cp of cps){
   const before=text.slice(0,cp.index);
-  const marker=/(?:\b(?:le\s+)?bien\s+(?:est\s+)?situ[ée]\s+(?:au|à)|\badresse(?:\s+du\s+bien)?\s*(?:est|:)?|\bnous\s+sommes\s+(?:au|à)|\bmaison\s+situ[ée]e?\s+(?:au|à)|\bappartement\s+(?:situ[ée]\s+)?(?:au|à))\s*/giu;
+  const marker=new RegExp(addressLabel.source+String.raw`\s*(?:(?:est|et)\b)?\s*[:=]?\s*`,'giu');
   const marks=[...before.matchAll(marker)];
   if(!marks.length)continue;
   const last=marks[marks.length-1];
   let street=clean(before.slice(last.index+last[0].length)).replace(/^(?:au|à)\s+/iu,'').replace(/[,:;.\s]+$/,'');
+  street=street.replace(/^quatre(?=\s+(?:bis|ter|quater)\b)/iu,'4');
   // Une adresse doit commencer par un numéro ou un lieu-dit/hameau clairement annoncé.
-  if(!street || (!/^\d{1,4}(?:\s*(?:bis|ter|quater))?\b/iu.test(street) && !/^(?:lieu[- ]dit|hameau)\b/iu.test(street)))continue;
+  if(!street || (!/^\d{1,4}(?:\s*(?:bis|ter|quater))?\s+[\p{L}]/iu.test(street) && !/^(?:lieu[- ]dit|hameau)\b/iu.test(street)))continue;
   return {street,postcode:cp[1],city:clean(cp[2]).replace(/[,:;.\s]+$/,'')};
  }
  return null;
@@ -148,10 +152,12 @@ function addressV1310(t){
 
 function address(t){
  const s=clean(t);
+ const explicit=explicitDictatedAddress(s);
+ if(explicit)return explicit;
  const withoutPostcode=s.match(/\b(\d{1,4}(?:\s*(?:bis|ter))?\s+(?:rue|avenue|boulevard|route|chemin|impasse|place|all[ée]e|lotissement|quai|cours|traverse|mont[ée]e)\s+[^,.;!?]{2,75}?)\s+[àa]\s+([\p{L}][\p{L}'’ -]{1,55}?)(?=\s+(?:en\s+centre[- ]ville|en\s+centre|il\s+appartient|elle\s+appartient|il\s+se\s+situe|l[' ]appartement|le\s+studio|section|parcelle)\b|[,.;!?]|$)/iu);
  if(withoutPostcode&&!/\d{5}/.test(withoutPostcode[1]))return {street:clean(withoutPostcode[1]),city:clean(withoutPostcode[2]),postcode:''};
  // Ex: "une maison 2 impasse de la Fontette 34240 à Lamalou-les-Bains".
- const spoken=s.match(/\b(\d{1,4}(?:\s*(?:bis|ter))?\s+(?:rue|avenue|boulevard|route|chemin|impasse|place|all[ée]e|lotissement|quai|cours|traverse|mont[ée]e)\s+[^,.;!?]{3,85}?)\s*,?\s*(\d{5})\s+(?:à\s+|a\s+|sur\s+)?([\p{L}][\p{L}'’ -]{1,55}?)(?=\s+(?:section|parcelle|cadastr[ée]e?|maison|sur\s+deux|avec|un\s+s[ée]jour|une\s+cuisine)\b|[,.;!?]|$)/iu);
+ const spoken=s.match(/\b(\d{1,4}(?:\s*(?:bis|ter))?\s+(?:rue|avenue|boulevard|route|chemin|impasse|place|all[ée]e|lotissement|quai|cours|traverse|mont[ée]e)\s+[^,.;!?]{3,85}?)\s*,?\s*(\d{5})\s+(?:à\s+|a\s+|sur\s+)?([\p{L}][\p{L}'’ -]{1,55}?)(?=\s+(?:section|parcelle|cadastr[ée]e?|maison|villa|appartement|immeuble|studio|terrain|sur\s+deux|avec|un\s+s[ée]jour|une\s+cuisine)\b|[,.;!?]|$)/iu);
  if(spoken)return {street:clean(spoken[1]),postcode:spoken[2],city:clean(spoken[3])};
  // Adresse annoncée dans une visite : « chez Mme X, au 18 avenue ..., 34240 Ville ».
  // La capture ne doit pas avaler le nom du propriétaire ou la description suivante.
@@ -1265,6 +1271,7 @@ async function render(){
  const mail=emailFromDictation(t);
  // Synchroniser les cartes dès que la dictée a rempli les champs historiques.
  if(o||ph||mail)ownUpdateFromDictation(useOwner?o:'',ph,mail);
+ if(useOwner)ownerField.dataset.dictationValue=ownerField.value;
  const a=address(t);if(a&&a.street&&(!$('#address').value||$('#address').value===$('#address').dataset.dictationValue)){$('#address').value=a.street;$('#address').dataset.dictationValue=a.street;$('#cadCommune').value=a.city;$('#cadCommune').dataset.postcode=a.postcode||'';$('#cadCommune').dataset.insee='';void normalizeCommune(a.city,a.postcode||'');}
  const cps=parseCadParcels(t);if(cps.length){cps.forEach(p=>addCadParcel(p.section,p.numero,false));$('#cadSection').value='';$('#cadParcel').value='';}
  const cm=commune(t);
