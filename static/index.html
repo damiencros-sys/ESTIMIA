@@ -7,11 +7,11 @@
 <meta name="theme-color" content="#15324a">
 <title>ESTIM’IA</title>
 <link rel="manifest" href="/static/manifest.json">
-<link rel="stylesheet" href="/static/style.css?v=14.19-layout3">
+<link rel="stylesheet" href="/static/style.css?v=14.27">
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<link rel="stylesheet" href="/static/v13_dossiers_pro.css?v=14.19">
+<link rel="stylesheet" href="/static/v13_dossiers_pro.css?v=14.27">
 <style>
 .cadParcelsList{display:flex;flex-wrap:wrap;align-items:center;gap:7px;margin:9px 0}.cadParcelsLabel{flex-basis:100%;font-weight:700;margin:2px 0 1px}
 .cadParcelChip{display:inline-flex;align-items:center;gap:7px;border:1px solid #cbd8de;border-radius:999px;padding:6px 9px;background:#f7fafb;font-size:13px}
@@ -140,7 +140,7 @@ body[data-property-theme="maison"]{background:#edf6ef!important}body[data-proper
 
 
 <header>
-  <div><div class="estBrand"><b>ESTIM’IA</b><span class="estVersion">V14.19</span></div><small>Assistant d’estimation immobilière</small></div>
+  <div><div class="estBrand"><b>ESTIM’IA</b><span class="estVersion">V14.28</span></div><small>Assistant d’estimation immobilière</small></div>
   <form action="/auth/logout" method="post"><button type="submit">Se déconnecter</button></form>
   <button id="new" type="button" hidden aria-hidden="true">+ Nouveau</button>
 </header>
@@ -276,7 +276,7 @@ body[data-property-theme="maison"]{background:#edf6ef!important}body[data-proper
 <p class="small">Hypothèses internes modifiables, sans barème officiel : à rafraîchir −5 %, à rénover −15 %, à réhabiliter −25 %. Bon état ou état inconnu : 0 %. Si l’état est dicté séparément pour chaque logement, la correction est calculée par logement ; un état absent reste sans correction. Une modification manuelle de l’état général s’applique à tout le dossier. Saisir un budget active la méthode Budget ; saisir un taux personnalisé active la méthode État. Le budget net remplace la décote d’état : les deux ne sont jamais additionnés. Ne déduire que les travaux qui ne sont pas déjà reflétés par les comparables. Aucun DPE n’est présumé et aucune prime automatique n’est attribuée à un atout non chiffré.</p><p id="qualityAdjustmentStatus" class="status"></p></section>
   <button id="launchEstimation" type="button" class="bigbtn">📊 Rechercher les ventes et calculer</button>
 <div id="estimationStatus" class="status" role="status"></div>
-<details class="screenOnly"><summary>Informations techniques</summary><p class="small">Interface DVF 14.19. Après une mise à jour, Ctrl + F5 permet de recharger les fichiers.</p></details>
+<details class="screenOnly"><summary>Informations techniques</summary><p class="small">Interface DVF 14.25. Après une mise à jour, Ctrl + F5 permet de recharger les fichiers.</p></details>
   <div id="estimationResults"></div><section id="calculationLedger" class="proGroup" aria-label="Décomposition de la valeur"></section>
 <section id="marketIndicatorsBox" class="proGroup">
 <h3>Repères au m² et ajustement</h3>
@@ -284,7 +284,7 @@ body[data-property-theme="maison"]{background:#edf6ef!important}body[data-proper
 <p id="marketAdjustmentAdvice" class="small"></p>
 <section id="unitPriceAdjustments" class="proGroup"></section><label>Montant que vous souhaitez retenir (€)<input id="estRetainedPrice" type="number" min="1" step="1000" placeholder="Montant à valider"></label>
 <label>Auteur de la modification (facultatif)<input id="priceHistoryAuthor" placeholder="Nom de la personne ayant décidé le montant"></label><label>Justification de votre décision<textarea id="estAdjustmentReason" rows="3" placeholder="État, travaux, terrain, emplacement, annexes, comparables vérifiés…"></textarea></label>
-<button id="validateRetainedEstimate" type="button">Modifier l’estimation</button>
+<button id="validateRetainedEstimate" type="button">Valider le montant retenu</button><p class="small">Si le calcul DVF refuse ou est indisponible, ce bouton enregistre un avis de valeur manuel : montant saisi par le conseiller et justification obligatoire, motif du refus conservé, aucune estimation statistique inventée.</p>
 <input id="validatedPrice" type="hidden"><input id="validatedReason" type="hidden">
 <p id="retainedEstimateText" role="status"></p>
 </section>
@@ -321,18 +321,18 @@ body[data-property-theme="maison"]{background:#edf6ef!important}body[data-proper
   <label>Choix des comparables<textarea id="estComparableReason" placeholder="Localisation, état, surfaces et différences avec le bien"></textarea></label>
   </details>
   <div id="saveStatus" class="status"></div>
-  <p class="small">V14.19 : fiche entièrement modifiable + gestion des niveaux et des pièces.</p>
+  <p class="small">V14.23 : avis de valeur manuel sécurisé quand le DVF refuse ou est indisponible (contrôle des surfaces, invalidation après modification du bien, proposition DVF au choix du conseiller sans écrasement, fourchette ±15 % convention interne sans fondement statistique).</p>
 </section>
 <div class="stepFooter"><button id="visitPrev" class="miniBtn" type="button">Étape précédente</button><button id="visitNext" class="bigbtn" type="button">Étape suivante</button></div>
 <dialog id="dossierPreviewDialog"><div class="previewToolbar"><h2>Aperçu du dossier PDF</h2><button id="refreshDossierPreview" class="miniBtn" type="button">Actualiser</button><button id="closeDossierPreview" class="miniBtn" type="button">Fermer</button></div><p id="dossierPreviewStatus" class="status" role="status"></p><a id="openDossierPreview" target="_blank" rel="noopener" hidden>Ouvrir le PDF dans un nouvel onglet</a><div id="dossierPreviewLoading" class="previewLoading" role="status" aria-live="polite" hidden><span class="previewSpinner" aria-hidden="true"></span><strong>Génération de l’aperçu PDF en cours…</strong><p>Merci de patienter, votre dossier est en préparation.</p></div><iframe id="dossierPreviewFrame" title="Aperçu du dossier PDF"></iframe></dialog>
 </main>
-<script src="/static/estimation_v13_44.js?v=14.19" defer></script>
-<script src="/static/app.js?v=14.19"></script>
-<script src="/static/v7_pro.js"></script>
-<script src="/static/v8_fiche_pro.js"></script>
-<script src="/static/v13_visite.js?v=14.19-layout3"></script>
-<script src="/static/urbanisme_parcelles.js?v=14.19"></script>
-<script src="/static/v13_dossiers_pro.js?v=14.19"></script>
+<script src="/static/estimation_v13_44.js?v=14.27" defer></script>
+<script src="/static/app.js?v=14.27"></script>
+<script src="/static/v7_pro.js?v=14.27"></script>
+<script src="/static/v8_fiche_pro.js?v=14.27"></script>
+<script src="/static/v13_visite.js?v=14.27"></script>
+<script src="/static/urbanisme_parcelles.js?v=14.27"></script>
+<script src="/static/v13_dossiers_pro.js?v=14.27"></script>
 
 
 <div id="exportOverlay" class="exportOverlay" aria-live="polite">

@@ -177,10 +177,40 @@ function address(t){
 // Surfaces annoncées par logement : la dernière mention chiffrée remplace la précédente.
 function propertyUnits(text){
  const t=normalizeDictatedAreas(text),units=new Map();
- const rx=/\b(appartement|studio|maison de village|maison|villa)(?:\s+(\d+)(?=\s+(?:fait|de|mesure|:)))?\s*(?:(?:principal|ind[ée]pendant)\s*)?(?:fait|de|mesure|d[' ]une surface de|surface de|:)?\s*(\d+(?:[.,]\d+)?)\s*(?:m2|m²|m[eè]tres?\s*carr[ée]s?)/gi;
+ // V14.20 : qualificatifs courants entre le type et la surface (« maison de
+ // plain-pied de 110 m² », « appartement T3 de 68 m² », « maison de village
+ // en pierre sur trois niveaux, 92 m² »). Aucun qualificatif ne contient
+ // terrain/parcelle/jardin : la surface du terrain ne peut pas être prise
+ // pour celle du logement.
+ const rx=/\b(appartement|studio|duplex|maison de village|maison|villa)(?:\s+(\d+)(?=\s+(?:fait|de|mesure|:)))?(?:\s*,?\s*(?:t[1-9]|de plain[- ]pied|plain[- ]pied|en pierre|mitoyenne?(?:\s+des deux c[ôo]t[ée]s)?|individuelle|familiale|bourgeoise|ancienne|r[ée]cente|neuve|contemporaine|meubl[ée]e?|en rez[- ]de[- ]jardin|en rez[- ]de[- ]chauss[ée]e|sur sous[- ]sol(?:\s+total)?|de caract[eè]re|sur (?:deux|trois|quatre|\d+) niveaux?|en r\+?\d|r\+?\d|en r plus (?:un|deux|trois|\d)|r plus (?:un|deux|trois|\d)|[àa] r[ée]nover(?:\s+enti[èe]rement)?|principal|ind[ée]pendant|divis[ée]e?\s+en\s+deux\s+logements|[àa]\s+[A-ZÀ-Þ][\wÀ-ÿ-]*(?:-[A-ZÀ-Þ][\wÀ-ÿ-]*)*))*\s*,?\s*(?:fait|de|mesure|d[' ]une surface de|surface de|:)?\s*(\d+(?:[.,]\d+)?)\s*(?:m2|m²|m[eè]tres?\s*carr[ée]s?)/gi;
  for(const m of t.matchAll(rx)){
   const type=m[1].toLowerCase(),key=type+(m[2]?' '+m[2]:''),surface=n(m[3]);
-  if(surface>0&&surface<=1000)units.set(key,{key,label:key[0].toUpperCase()+key.slice(1),type:/studio|appartement/.test(type)?'appartement':'maison',surface});
+  if(surface>0&&surface<=1000)units.set(key,{key,label:key[0].toUpperCase()+key.slice(1),type:/studio|appartement|duplex/.test(type)?'appartement':'maison',surface}); // V14.23 (B04) : duplex = appartement pour le DVF
+ }
+ // V14.20 : immeuble dicté en lots T2/T3 (« trois appartements loués : un
+ // T3 de 78 m², un T2 de 55 m², un T3 de 77 m² »). Au moins deux lots sont
+ // exigés pour ne pas transformer un appartement unique en multi-logements.
+ const lots=[...t.matchAll(/\b(?:un|une|le|la)?\s*(t[1-9])\s+(?:de|fait|mesure|:)?\s*(\d+(?:[.,]\d+)?)\s*(?:m2|m²|m[eè]tres?\s*carr[ée]s?)/gi)];
+ // V14.21 : lots énumérés au pluriel (« deux T2 de 45 et 47 m² »), studio
+ // en lot d'immeuble et local commercial en lot mixte.
+ for(const m of t.matchAll(/\b(deux|trois|quatre|2|3|4)\s+(t[1-9])\s+(?:de|fait|mesure|:)?\s*((?:\d+(?:[.,]\d+)?\s*(?:,|et)\s*)+\d+(?:[.,]\d+)?)\s*(?:m2|m²)/gi)){
+  for(const v of m[3].matchAll(/\d+(?:[.,]\d+)?/g))lots.push(Object.assign([m[0],m[2],v[0]],{index:m.index}));
+ }
+ if(/\bimmeuble\b/i.test(t)){
+  for(const m of t.matchAll(/\b(?:un|une)\s+(studio)\s+(?:de|fait|mesure|:)?\s*(\d+(?:[.,]\d+)?)\s*(?:m2|m²)/gi))lots.push(Object.assign([m[0],'studio',m[2]],{index:m.index}));
+  for(const m of t.matchAll(/\b(local commercial)\s+(?:de|fait|mesure|:)?\s*(\d+(?:[.,]\d+)?)\s*(?:m2|m²)/gi))lots.push(Object.assign([m[0],'local commercial',m[2]],{index:m.index}));
+ }
+ lots.sort((a,b)=>a.index-b.index);
+ if(lots.length>=2||(lots.length===1&&/\b(?:appartement|copropri[ée]t[ée]|charges)\b/i.test(t)&&![...units.values()].some(u=>u.surface>0))){
+  const seen={};
+  for(const m of lots){
+   const lot=/^t[1-9]$/i.test(m[1])?m[1].toUpperCase():m[1],surface=n(m[2]);seen[lot]=(seen[lot]||0)+1;
+   if(!(surface>0&&surface<=1000))continue;
+   const suffix=seen[lot]>1?' '+seen[lot]:'',key=(/^t[1-9]$/i.test(lot)?'appartement '+lot.toLowerCase():lot.toLowerCase())+suffix;
+   units.set(key,{key,label:(/^t[1-9]$/i.test(lot)?'Appartement '+lot:lot[0].toUpperCase()+lot.slice(1))+(suffix?' ('+seen[lot]+')':''),type:/local commercial/i.test(lot)?'commercial':'appartement',surface}); // V14.23 (B04) : local commercial jamais enregistré comme appartement
+  }
+  // Les lots T*n* remplacent l'éventuelle unité générique sans surface.
+  for(const key of [...units.keys()])if((key==='appartement'||key==='studio')&&!units.get(key).surface)units.delete(key);
  }
  if(/\bappartement\b/i.test(t)&&/\bstudio\b/i.test(t)){
   for(const type of ['appartement','studio'])if(![...units.values()].some(u=>u.key===type||u.key.startsWith(type+' ')))units.set(type,{key:type,label:type[0].toUpperCase()+type.slice(1),type:'appartement',surface:null});
@@ -224,14 +254,52 @@ function announcedUnitRows(t){
  const units=propertyUnits(t);
  return units.length>1?units.map(u=>[u.label+' — surface annoncée',u.surface?fmt(u.surface):'Surface non précisée']).concat([['Total des logements annoncés',units.every(u=>u.surface>0)?fmt(units.reduce((v,u)=>v+u.surface,0)):'À compléter par logement'],['Portée des surfaces','Surfaces déclarées, sans présumer un mesurage Carrez. La répartition des pièces peut être corrigée si nécessaire ; le détail ne s’ajoute jamais aux surfaces annoncées.']]):[];
 }
-function typeOf(t){return (t.match(/\b(maison de village|maison|villa|appartement|studio|immeuble|terrain de loisirs?|terrain constructible|terrain [àa] b[âa]tir|terrain|mas|local commercial)\b/i)||[])[1]||''}
+function typeOf(t){
+ // V14.20 : le type est le bien décrit, pas le premier mot-clé. Une visite
+ // commence souvent par l'extérieur (« Terrain de 850 m²… Maison de
+ // plain-pied de 110 m² ») : un bâtiment habitable décrit prime donc sur le
+ // terrain. Un bâtiment seulement hypothétique (« terrain pour construire
+ // une maison ») ne compte pas.
+ const mentions=[...String(t||'').matchAll(/\b(maison de village|maison|villa|appartement|studio|duplex|immeuble|terrain de loisirs?|terrain constructible|terrain [àa] b[âa]tir|terrain|mas|local commercial)\b/gi)]
+  .map(m=>({label:m[1],index:m.index,lower:m[1].toLowerCase()}));
+ const hypothetical=m=>/(?:construire|construction d[' ]une?|projet|future?|permis de construire)[^.!?;]{0,30}$/i.test(String(t||'').slice(Math.max(0,m.index-45),m.index));
+ const building=mentions.filter(m=>!/^terrain/.test(m.lower)&&m.lower!=='immeuble'&&!hypothetical(m));
+ const immeuble=mentions.find(m=>m.lower==='immeuble');
+ // « Immeuble de rapport / de trois appartements » = immeuble ; un simple
+ // « appartement dans un immeuble » reste un appartement.
+ // V14.23 (B04) : « immeuble mixte avec deux T2… local commercial » est un
+ // immeuble mixte, pas un local commercial ; résidentiel et commercial
+ // restent séparés dans propertyUnits.
+ if(immeuble&&/\blocal commercial\b/i.test(t)&&/\b(?:t[1-9]|appartements?|logements?)\b/i.test(t))return 'immeuble mixte';
+ if(immeuble&&(/\bimmeuble\s+(?:mixte|de rapport|de\s+(?:deux|trois|quatre|cinq|\d+)\s+(?:appartements?|logements?|lots?)|compos[ée]|comprenant|avec\s+(?:deux|trois|quatre|\d+)\s+(?:appartements?|logements?|t[1-9]))/i.test(t)||!building.length))return immeuble.label;
+ if(building.length){
+  const first=building[0];
+  return first.lower==='duplex'?'appartement duplex':first.label;
+ }
+ if(/\b(?:double\s+garage|garage|box)\s+(?:ferm[ée]\s+)?(?:de|fait|mesure|:)?\s*\d+(?:[.,]\d+)?\s*(?:m2|m²)/i.test(t)&&!/\b(?:maison|villa|appartement|studio|immeuble)\b/i.test(t))return 'garage';
+ const terrain=mentions.find(m=>/^terrain/.test(m.lower));
+ if(terrain)return terrain.label;
+ if(immeuble)return immeuble.label;
+ // Lot dicté seul (« T4 de 85 m² en copropriété ») et garage/box seul.
+ const lot=String(t||'').match(/\b(t[1-9])\s+(?:de|fait|mesure|:)?\s*\d+(?:[.,]\d+)?\s*(?:m2|m²|m[eè]tres?\s*carr[ée]s?)/i);
+ if(lot)return 'appartement '+lot[1].toUpperCase();
+ if(/\b(?:double\s+garage|garage|box)\s+(?:ferm[ée]\s+)?(?:de|fait|mesure|:)?\s*\d+(?:[.,]\d+)?\s*(?:m2|m²|m[eè]tres?\s*carr[ée]s?)/i.test(t))return 'garage';
+ return '';
+}
 function buildInfo(t){
  const r=[['Type de bien',typeOf(t)]];
  const coproMentions=[...t.matchAll(/\b(?:hors copropri[ée]t[ée]|sans copropri[ée]t[ée]|pas (?:de|en) copropri[ée]t[ée]|en copropri[ée]t[ée]|copropri[ée]t[ée] avec syndic)(?=[\s.,;!?]|$)/gi)];
  const copro=coproMentions.at(-1);if(copro)r.push(['Régime de copropriété déclaré',/^(?:hors|sans|pas)/i.test(copro[0])?'Hors copropriété':'En copropriété']);
- if(/^terrain/i.test(typeOf(t))){const areas=[...normalizeDictatedAreas(t).matchAll(/\bterrain(?:\s+(?:de loisirs?|constructible|[àa] b[âa]tir))?\s*(?:de|fait|mesure|:)\s*(\d+(?:[.,]\d+)?)\s*m[²2]/gi)];if(areas.length)r.push(['Surface du terrain déclarée',fmt(n(areas.at(-1)[1]))]);}
+ // V14.20 : surface du terrain affichée aussi pour une maison/villa, et
+ // qualificatifs « nu / viabilisé / non viabilisé » acceptés.
+ const areas=[...normalizeDictatedAreas(t).matchAll(/\bterrain(?:\s+(?:de loisirs?|constructible|[àa] b[âa]tir|nu|non viabilis[ée]|viabilis[ée]))*\s*(?:de|fait|mesure|:)\s*(\d+(?:[.,]\d+)?)\s*m[²2]/gi)];
+ // V14.21 : hectares/ares et « sur X ares de terrain ».
+ for(const m of normalizeDictatedAreas(t).matchAll(/\b(?:terrain|parcelle)(?:\s+\w+){0,3}?\s*(?:de|fait|mesure|:)?\s*(\d+(?:[.,]\d+)?)\s*(hectares?|ares?)\b/gi))areas.push([m[0],String(n(m[1])*(/hectare/i.test(m[2])?10000:100))]);
+ for(const m of normalizeDictatedAreas(t).matchAll(/\bsur\s+(\d+(?:[.,]\d+)?)\s*(hectares?|ares?)\s+de\s+terrain\b/gi))areas.push([m[0],String(n(m[1])*(/hectare/i.test(m[2])?10000:100))]);
+ for(const m of normalizeDictatedAreas(t).matchAll(/\b(\d+(?:[.,]\d+)?)\s*m[²2]\s+de\s+terrain\b/gi))areas.push([m[0],m[1]]);
+ if(areas.length)r.push(['Surface du terrain déclarée',fmt(n(areas.at(-1)[1]))]);
 
- const yr=(t.match(/(?:construite?|construction|ann[ée]e)[^0-9]{0,25}((?:18|19|20)\d{2})/)||[])[1];if(yr)r.push(['Année de construction',yr]);
+ const yr=(normalizeDictatedAreas(t).match(/(?:construite?|construction|ann[ée]e)[^0-9]{0,25}((?:18|19|20)\d{2})/)||[])[1];if(yr)r.push(['Année de construction',yr]);
  if(/(?:deux|2)\s+niveaux/i.test(t)||(/\brez[- ]de[- ]chauss[ée]e|\brdc\b/i.test(t)&&/\b[ée]tage\b/i.test(t)))r.push(['Organisation','2 niveaux : rez-de-chaussée + étage']);
  let mi='';if(/non mitoyenne?|sans mitoyennet[ée]/i.test(t))mi='Non mitoyenne';else if(/\bmitoyenne?\b/i.test(t))mi='Mitoyenneté mentionnée';if(mi)r.push(['Mitoyenneté',mi]);
  return r;
@@ -285,11 +353,169 @@ function markers(text){
  return out;
 }
 // V13.78 : normaliser uniquement une decimale explicitement dictee.
+// V14.23 (B06) : parseur strict, aligné mot pour mot avec
+// parseFrenchNumberWords de app.js. Une séquence ambiguë ou invalide
+// (« vingt trente », « douze dix ») renvoie null : aucune valeur inventée,
+// le texte d'origine est conservé et signalé (dictationAmbiguityWarnings).
+function frenchSurfaceWordsToNumber(words){
+ const WORDNUM={'zéro':0,'zero':0,'un':1,'une':1,'deux':2,'trois':3,'quatre':4,'cinq':5,'six':6,'sept':7,'huit':8,'neuf':9,'dix':10,'onze':11,'douze':12,'treize':13,'quatorze':14,'quinze':15,'seize':16,'vingt':20,'trente':30,'quarante':40,'cinquante':50,'soixante':60};
+ const w=String(words).toLowerCase().split(/[ -]+/).filter(x=>x&&x!=='et');
+ if(!w.length||w.some(x=>WORDNUM[x]==null&&x!=='cent'&&x!=='cents'&&x!=='mille'&&x!=='vingts'))return null;
+ const unit=x=>WORDNUM[x]!=null&&WORDNUM[x]<10?WORDNUM[x]:null;
+ const under100=t=>{
+  if(!t.length)return 0;
+  if(t[0]==='quatre'&&(t[1]==='vingt'||t[1]==='vingts')){
+   const r=t.slice(2);
+   if(!r.length)return 80;
+   if(r[0]==='dix'){if(r.length===1)return 90;const u=unit(r[1]);return r.length===2&&u>=7?90+u:null;}
+   if(r.length===1&&WORDNUM[r[0]]>=11&&WORDNUM[r[0]]<=16)return 80+WORDNUM[r[0]];
+   const u=unit(r[0]);return r.length===1&&u>0?80+u:null;
+  }
+  if(t[0]==='soixante'){
+   const r=t.slice(1);
+   if(!r.length)return 60;
+   if(r[0]==='dix'){if(r.length===1)return 70;const u=unit(r[1]);return r.length===2&&u>=7?70+u:null;}
+   if(r.length===1&&WORDNUM[r[0]]>=11&&WORDNUM[r[0]]<=16)return 60+WORDNUM[r[0]];
+   const u=unit(r[0]);return r.length===1&&u>0?60+u:null;
+  }
+  if(WORDNUM[t[0]]>=20&&WORDNUM[t[0]]<=50){
+   if(t.length===1)return WORDNUM[t[0]];
+   const u=unit(t[1]);return t.length===2&&u>0?WORDNUM[t[0]]+u:null;
+  }
+  if(t[0]==='dix'){
+   if(t.length===1)return 10;
+   const u=unit(t[1]);return t.length===2&&u>=7?10+u:null;
+  }
+  if(t.length===1&&WORDNUM[t[0]]!=null)return WORDNUM[t[0]];
+  return null;
+ };
+ const under1000=t=>{
+  const ci=t.findIndex(x=>x==='cent'||x==='cents');
+  if(ci<0)return under100(t);
+  if(t.some((x,i)=>i>ci&&(x==='cent'||x==='cents')))return null;
+  const mult=ci===0?1:(ci===1&&unit(t[0])>=1?unit(t[0]):null);
+  if(mult==null)return null;
+  const rest=under100(t.slice(ci+1));
+  return rest==null?null:mult*100+rest;
+ };
+ const mi=w.indexOf('mille');
+ if(mi<0)return under1000(w);
+ if(w.some((x,i)=>i>mi&&x==='mille'))return null;
+ const before=mi===0?1:under1000(w.slice(0,mi));
+ const after=w.length>mi+1?under1000(w.slice(mi+1)):0;
+ if(before==null||before<=0||after==null)return null;
+ return before*1000+after;
+}
+const NUMWORD_RX='(?:zéro|zero|un|une|deux|trois|quatre|cinq|six|sept|huit|neuf|dix|onze|douze|treize|quatorze|quinze|seize|vingt|vingts|trente|quarante|cinquante|soixante|cents?|mille)';
+const NUMSEQ_RX=NUMWORD_RX+'(?:[ -]+(?:et[ -]+)?'+NUMWORD_RX+')*';
+// V14.23 (A10) : auto-corrections orales appliquées à l'extraction
+// uniquement ; la dictée brute (#notes) n'est jamais réécrite.
+// « Maison de 95 m², je corrige : 89 m² habitables » -> 89 ;
+// « Chambre de 14 m², rectification 12 m² » -> 12 ;
+// « Chauffage au fioul, je corrige : chauffage électrique » -> électrique.
+function applyOralCorrections(text){
+ let x=String(text||'');
+ x=x.replace(/\bchauffage\s+(?:au\s+|à\s+(?:l['’]\s*)?)?(?:fioul|fuel|gaz|[ée]lectrique)(?:\s+individuel)?\s*[,;]?\s*(?:je\s+corrige|rectification|correction|pardon|non\s*,?\s*je\s+corrige)\s*:?\s*(chauffage\b[^.!?;]*)/gi,'$1');
+ x=x.replace(/(\d+(?:[.,]\d+)?\s*(?:m2|m²|m[eè]tres?\s+carr[ée]s?))\s*[,;]?\s*(?:je\s+corrige|rectification|correction|pardon|non\s*,?\s*je\s+corrige)\s*:?\s*(?:(?:la|le|les)\s+\w+\s+)?(?:fait\s+|mesure\s+|de\s+)?(\d+(?:[.,]\d+)?\s*(?:m2|m²|m[eè]tres?\s+carr[ée]s?))/gi,'$2');
+ // V14.24 : correction orale d'une surface en toutes lettres
+ // (« douze mètres carrés, je corrige : dix mètres carrés » -> 10 m²).
+ const surfWords='(?:\\d+(?:[.,]\\d+)?|'+NUMSEQ_RX+')\\s*(?:m2|m²|m[eè]tres?\\s+carr[ée]s?)';
+ x=x.replace(new RegExp('\\b'+surfWords+'\\s*[,;]?\\s*(?:je\\s+corrige|rectification|correction|pardon|non\\s*,?\\s*je\\s+corrige)\\s*:?\\s*(?:(?:la|le|les)\\s+\\w+\\s+)?(?:fait\\s+|mesure\\s+|de\\s+)?('+surfWords+')','gi'),'$1');
+ return x;
+}
+// V14.23 (B06) : séquences de mots-nombres ambiguës signalées, jamais
+// converties en surface inventée.
+function dictationAmbiguityWarnings(text){
+ const t=clean(text),out=[];
+ const rx=new RegExp('\\b('+NUMSEQ_RX+')\\s+(m[eè]tres?\\s+carr[ée]s?|m2|m²|euros?)\\b','gi');
+ for(const m of t.matchAll(rx)){
+  const words=m[1];
+  if(/\bet\b/i.test(words)&&!/^(?:soixante|vingt|trente|quarante|cinquante)\b[^.!?]*\bet\s+(?:un|une|onze)\b/i.test(words))continue;
+  if(frenchSurfaceWordsToNumber(words)==null)out.push(['Nombre dicté ambigu','« '+words+' '+m[2]+' » : valeur non interprétée, aucune surface inventée. Reformulez ou corrigez la dictée.']);
+ }
+ // V14.24 : nombre de chambres annoncé incohérent avec les surfaces
+ // listées — signalé, aucune chambre inventée ni supprimée.
+ for(const m of t.matchAll(/\b(deux|trois|quatre|cinq|2|3|4|5)\s+chambres?\s*(?:de|mesurant|:)?\s*((?:\d+(?:[.,]\d+)?\s*(?:m2|m²|m[eè]tres?\s*carr[ée]s?)?\s*(?:,|et)\s*)+\d+(?:[.,]\d+)?\s*(?:m2|m²|m[eè]tres?\s*carr[ée]s?))(?!\s+chacune)/gi)){
+  const announced={deux:2,trois:3,quatre:4,cinq:5}[m[1].toLowerCase()]||Number(m[1]);
+  const listed=[...m[2].matchAll(/\d+(?:[.,]\d+)?/g)].length;
+  if(listed!==announced)out.push(['Nombre de chambres incohérent',announced+' chambres annoncées mais '+listed+' surface(s) listée(s) : vérifiez la dictée, aucune chambre n’a été inventée.']);
+ }
+ return out;
+}
 function normalizeDictatedAreas(text){
- return clean(text)
+ let out=applyOralCorrections(clean(text));
+ // V14.23 (N09) : décimale dictée en lettres (« douze virgule zéro cinq
+ // mètres carrés » = 12,05 m²). Partie décimale en chiffres énoncés un à
+ // un (zéro cinq -> 05) ou en nombre (cinquante -> 50).
+ out=out.replace(new RegExp('\\b('+NUMSEQ_RX+')\\s+virgule\\s+('+NUMSEQ_RX+')\\s+(m[eè]tres?\\s+carr[ée]s?|m2|m²)(?![0-9A-Za-zÀ-ÿ²])','gi'),(m,intWords,decWords)=>{
+  const intPart=frenchSurfaceWordsToNumber(intWords);if(intPart==null)return m;
+  const decTokens=decWords.toLowerCase().split(/[ -]+/).filter(x=>x&&x!=='et');
+  const DIGITS={'zéro':'0','zero':'0','un':'1','une':'1','deux':'2','trois':'3','quatre':'4','cinq':'5','six':'6','sept':'7','huit':'8','neuf':'9'};
+  let dec=null;
+  if(decTokens.every(x=>DIGITS[x]!=null))dec=decTokens.map(x=>DIGITS[x]).join('');
+  else{const v=frenchSurfaceWordsToNumber(decWords);if(v!=null)dec=String(v).padStart(2,'0');}
+  return dec==null?m:intPart+','+dec+' m²';
+ });
+ // V14.23 (B05) : surfaces foncières composées hectares/ares/centiares,
+ // en chiffres ou en lettres (« 1 ha 15 a 20 ca », « un hectare et quinze
+ // ares et vingt centiares » = 11 520 m²). Une unité seule hectare/are
+ // reste gérée par buildInfo ; les centiares seuls sont convertis.
+ const landComp='(?:\\d+(?:[.,]\\d+)?|'+NUMSEQ_RX+')\\s*(?:hectares?|ha|ares?|a|centiares?|ca)\\b';
+ out=out.replace(new RegExp('\\b'+landComp+'(?:\\s*(?:et|,)?\\s*'+landComp+')+','gi'),m=>{
+  let total=0,ok=true;
+  for(const c of m.matchAll(new RegExp('((?:\\d+(?:[.,]\\d+)?)|'+NUMSEQ_RX+')\\s*(hectares?|ha|ares?|a|centiares?|ca)\\b','gi'))){
+   const v=/^\d/.test(c[1])?n(c[1]):frenchSurfaceWordsToNumber(c[1]);
+   if(v==null){ok=false;break;}
+   total+=v*(/hectare|^ha$/i.test(c[2])?10000:/^(?:ares?|a)$/i.test(c[2])?100:1);
+  }
+  return ok?Math.round(total*100)/100+' m²':m;
+ });
+ out=out.replace(new RegExp('\\b((?:\\d+(?:[.,]\\d+)?)|'+NUMSEQ_RX+')\\s*(?:centiares?|ca)\\b','gi'),(m,num)=>{
+  const v=/^\d/.test(num)?n(num):frenchSurfaceWordsToNumber(num);
+  return v==null?m:v+' m²';
+ });
+ // V14.24 : unité foncière seule, chiffres ou lettres (« quinze ares »
+ // = 1 500 m², « un hectare » = 10 000 m²), convertie en m².
+ out=out.replace(new RegExp('\\b((?:\\d+(?:[.,]\\d+)?)|'+NUMSEQ_RX+')\\s*(hectares?|ha|ares?)\\b','gi'),(m,num,unit)=>{
+  const v=/^\d/.test(num)?n(num):frenchSurfaceWordsToNumber(num);
+  return v==null?m:Math.round(v*(/hectare|^ha$/i.test(unit)?10000:100)*100)/100+' m²';
+ });
+ // V14.21 : surfaces dictées en toutes lettres (« séjour de trente mètres
+ // carrés ») converties en chiffres, uniquement devant l'unité de surface.
+ // V14.23 (B06/N08) : « douze et onze mètres carrés » = deux surfaces
+ // distinctes (12 et 11), jamais 23 ; seule la liaison d'une dizaine
+ // (« soixante et onze ») forme un nombre composé.
+ out=out.replace(new RegExp('\\b('+NUMSEQ_RX+')\\s+(m[eè]tres?\\s+carr[ée]s?|m2|m²)(?![0-9A-Za-zÀ-ÿ²])','gi'),(m,words,unit)=>{
+  const parts=words.split(/\s+et\s+/i);
+  if(parts.length>1&&!/^(?:soixante|vingt|trente|quarante|cinquante)$/i.test(parts[0].split(/[ -]+/).at(-1))){
+   const values=parts.map(p=>frenchSurfaceWordsToNumber(p));
+   return values.some(v=>v==null)?m:values.join(' et ')+' m²';
+  }
+  const v=frenchSurfaceWordsToNumber(words);
+  return v==null?m:v+' m²';
+ });
+ // V14.23 (N17) : montants en lettres devant « euros » (charges annuelles
+ // de mille quatre cent cinquante euros = 1 450 euros).
+ out=out.replace(new RegExp('\\b('+NUMSEQ_RX+')\\s+(euros?)\\b','gi'),(m,words,unit)=>{
+  const v=frenchSurfaceWordsToNumber(words);
+  return v==null?m:v+' '+unit;
+ });
+ // V14.23 (N13) : année de construction en lettres, sans toucher aux
+ // surfaces (« construite en mille neuf cent quatre-vingt-dix-sept »).
+ out=out.replace(new RegExp('\\b(construite?|construction|ann[ée]e(?:\\s+de\\s+construction)?)\\s+(?:en\\s+)?('+NUMSEQ_RX+')\\b','gi'),(m,prefix,words)=>{
+  const v=frenchSurfaceWordsToNumber(words);
+  return v!=null&&v>=1800&&v<=2099?prefix+' '+v:m;
+ });
+ out=out
   .replace(/\b(\d+)\s*(?:m[eè]tres?|m)\s+virgule\s+(\d{1,3})\s*(?:m\s*[²2]|m[eè]tres?(?:\s+carr[ée]s?)?)?/gi,(_,a,b)=>a+','+b+' m²')
   .replace(/\b(\d+)\s+virgule\s+(\d{1,3})\s*(m\s*[²2]|m[eè]tres?\s+carr[ée]s?)/gi,(_,a,b)=>a+','+b+' m²')
-  .replace(/\b(\d+)\s*([.,])\s*(\d+)\s*(m\s*[²2]|m[eè]tres?\s+carr[ée]s?)/gi,(_,a,sep,b,u)=>a+sep+b+' '+u);
+  .replace(/\b(\d+)\s*([.,])\s*(\d+)\s*(m\s*[²2]|m[eè]tres?\s+carr[ée]s?)/gi,(_,a,sep,b)=>a+sep+b+' m²');
+ // V14.20 : séparateurs de milliers (« 1 200 m² », « 1 450 euros ») puis
+ // unité unique « m² » quelle que soit la forme dictée (« mètres carrés »
+ // en toutes lettres cassait les surfaces déclarées et le terrain).
+ for(let i=0;i<3;i++)out=out.replace(/\b(\d{1,3})[\s\u00a0\u202f](\d{3})(?=\s*(?:m²|m2|m[eè]tres?\s+carr[ée]s?|euros?|€))/gi,'$1$2');
+ out=out.replace(/(\d+(?:[.,]\d+)?)\s*(?:m[eè]tres?\s+carr[ée]s?|m2)\b/gi,'$1 m²');
+ return out;
 }
 function roomSurfaceLimit(name){
  if(/^chambre\b/i.test(name))return 25;
@@ -358,27 +584,56 @@ function surfaces(text,includeSuspicious=false){
   const locatedInAnnex=isSanitaryRoom(name)&&/^(?:(?![!?;]|\.(?!\d)|\b(?:wc|toilettes?|chambre|cuisine|salon|s[ée]jour|salle)\b)[\s\S]){0,65}\b(?:dans|situ[ée]\s+dans)\s+(?:la|le|une?|les)\s+(?:cave|garage)\b/i.test(t.slice(index+name.length));
   const annexSwitch=[...t.slice(0,index).matchAll(/\b(?:dans|pour|concernant)\s+(?:la\s+|le\s+|les\s+|l['’])?(d[ée]pendance|cave|garage|combles?\s+bruts?|grenier|hangar)\b/gi)].at(-1),lastDwelling=unitNarrativeSwitches(t.slice(0,index),units).at(-1);const annexContext=annexSwitch&&(!lastDwelling||annexSwitch.index>lastDwelling.index);
   const cat=locatedInAnnex||annexContext&&isSanitaryRoom(name)?'Sanitaire':annexName||annexContext?'Annexe':/terrasse|balcon|loggia/i.test(name)?'Extérieur':'Intérieur';
-  const level=/cabanon|abri/i.test(name)?'Extérieur':levelAt(index);
+  // V14.23 (A01) : une annexe sans niveau explicite dans sa phrase
+  // n'hérite pas du niveau précédent (cave après le 1er étage).
+  let level=/cabanon|abri/i.test(name)?'Extérieur':levelAt(index);
+  if(cat==='Annexe'&&!/cabanon|abri/i.test(name)){
+   const sentenceStart=Math.max(t.lastIndexOf('.',index-1),t.lastIndexOf('!',index-1),t.lastIndexOf('?',index-1),t.lastIndexOf(';',index-1))+1;
+   if(!ms.some(z=>z.i>=sentenceStart&&z.i<=index))level='Niveau non précisé';
+  }
   const scope=annexContext?'Annexes':unitScopeAt(t,index,units),lvl=scope?scope+' — '+level:level;
   out.push({lvl,name,val,cat});
  };
  for(const g of shared)push(g.name,g.val,g.start);
  const grouped=[];
- const grp=/\b(?:deux|2)\s+chambres?\s*(?:de|mesurant|:)?\s*(\d+(?:[.,]\d+)?)\s*(?:m2|m²|m[eè]tres?\s*carr[ée]s?)?\s*(?:et|,)\s*(\d+(?:[.,]\d+)?)\s*(?:m2|m²|m[eè]tres?\s*carr[ée]s?)/ig;
- for(const m of t.matchAll(grp)){push('Chambre 1',n(m[1]),m.index);push('Chambre 2',n(m[2]),m.index);grouped.push([m.index,m.index+m[0].length]);}
+ // V14.20 : listes de chambres à 2, 3, 4… surfaces (« trois chambres de
+ // 12, 11 et 10 m² » perdait les trois chambres). L'unité finale est
+ // obligatoire et « chacune » exclut la liste (surface unique répétée).
+ const grp=/\b(deux|trois|quatre|cinq|2|3|4|5)\s+chambres?\s*(?:de|mesurant|:)?\s*((?:\d+(?:[.,]\d+)?\s*(?:m2|m²|m[eè]tres?\s*carr[ée]s?)?\s*(?:,|et)\s*)+\d+(?:[.,]\d+)?\s*(?:m2|m²|m[eè]tres?\s*carr[ée]s?))(?!\s+chacune)/ig;
+ for(const m of t.matchAll(grp)){
+  const values=[...m[2].matchAll(/\d+(?:[.,]\d+)?/g)].map(x=>n(x[0]));
+  if(values.length<2)continue;
+  values.forEach((val,i)=>push('Chambre '+(i+1),val,m.index));
+  grouped.push([m.index,m.index+m[0].length]);
+ }
+ // V14.21 : « quatre chambres de 12 m² chacune » = 4 chambres de 12 m².
+ for(const m of t.matchAll(/\b(deux|trois|quatre|cinq|2|3|4|5)\s+chambres?\s*(?:de|mesurant|:)?\s*(\d+(?:[.,]\d+)?)\s*(?:m2|m²)\s+chacune\b/gi)){
+  const count={deux:2,trois:3,quatre:4,cinq:5}[m[1].toLowerCase()]||Number(m[1]);
+  for(let i=0;i<count;i++)push('Chambre '+(i+1),n(m[2]),m.index);
+  grouped.push([m.index,m.index+m[0].length]);
+ }
 
- const token=/\b(s[ée]jour|salon|salle à manger|cuisine|chambre(?:\s+(?:(?:num[ée]ro|n[°o])\s*\d+|\d+(?![\d.,])(?=\s*(?:de\b|fait\b|mesure\b|[:=]|\d))|un|une|deux|trois|parentale|suppl[ée]mentaire))?|bureau|pi[eè]ce|salle d[' ]eau|salle de bains?|wc|toilettes?|d[ée]gagement|couloir|entr[ée]e|hall|cellier|buanderie|dressing|palier|mezzanine|garage|cave|grenier|atelier|d[ée]pendance|local|abri|cabanon|carport|hangars?|granges?|remise(?!\s+(?:aux?\s+normes?|[ée]norme))|v[ée]randas?|terrasse|balcon|loggia)\b/ig;
+ // V14.23 (N08) : « chambres de 12 et 11 m² » sans nombre annoncé.
+ for(const m of t.matchAll(/\bchambres?\s*(?:de|mesurant|:)?\s*((?:\d+(?:[.,]\d+)?\s*(?:,|et)\s*)+\d+(?:[.,]\d+)?)\s*(?:m2|m²)(?!\s+chacune)/gi)){
+  if(grouped.some(([a,b])=>m.index>=a&&m.index<b))continue;
+  const values=[...m[1].matchAll(/\d+(?:[.,]\d+)?/g)].map(x=>n(x[0]));
+  if(values.length<2)continue;
+  values.forEach((val,i)=>push('Chambre '+(i+1),val,m.index));
+  grouped.push([m.index,m.index+m[0].length]);
+ }
+ const token=/\b(s[ée]jour|salon|salle à manger|pi[eè]ce de vie|suite parentale|cuisine|chambre(?:\s+(?:(?:num[ée]ro|n[°o])\s*\d+|\d+(?![\d.,])(?=\s*(?:de\b|fait\b|mesure\b|[:=]|\d))|un|une|deux|trois|parentale|suppl[ée]mentaire))?|bureau|pi[eè]ce|salle d[' ]eau|salle de bains?|wc|toilettes?|d[ée]gagement|couloir|entr[ée]e|hall|cellier|buanderie|dressing|palier|mezzanine|garage|cave|grenier|atelier|d[ée]pendance|local|abri|cabanon|carport|hangars?|granges?|remise(?!\s+(?:aux?\s+normes?|[ée]norme))|v[ée]randas?|terrasse|balcon|loggia)\b/ig;
  const marks=[...t.matchAll(token)].map(m=>({name:m[1],i:m.index,end:m.index+m[0].length}));
  for(let k=0;k<marks.length;k++){
   const m=marks[k]; if(grouped.some(([a,b])=>m.i>=a&&m.i<b))continue;
-  // Ignore negated WC ("sans WC", "pas de WC")
-  const pre=t.slice(Math.max(0,m.i-14),m.i);
-  if(/(?:sans|pas\s+de)\s*$/i.test(pre))continue;
+  // V14.20 : ignorer toute pièce/annexe niée (« sans garage », « pas de
+  // cave », « aucun balcon », « ni cave ni garage »).
+  const pre=t.slice(Math.max(0,m.i-20),m.i);
+  if(/(?:sans|pas\s+de|aucune?|ni(?:\s+de)?)\s*$/i.test(pre))continue;
   const stop=k+1<marks.length?marks[k+1].i:Math.min(t.length,m.end+140);
   let chunk=t.slice(m.end,stop);
   // Une surface ne peut être attribuée à une pièce que dans son groupe immédiat.
   // Les informations terrain/parcelle, niveaux, annexes ou dates coupent la portée.
-  chunk=chunk.split(/\b(?:appartement|studio|terrain|parcelle|cadastr[ée]e?|section|surface\s+du\s+terrain|superficie\s+du\s+terrain|au\s+rez[- ]de[- ]chauss[ée]e|au\s+premier\s+[ée]tage|au\s+deuxi[eè]me\s+[ée]tage|[àa]\s+l['’][ée]tage|combles|[àa]\s+l['’]ext[ée]rieur)\b/i)[0];
+  chunk=chunk.split(/\b(?:appartement|studio|terrain|parcelle|cadastr[ée]e?|section|surface\s+du\s+terrain|superficie\s+du\s+terrain|piscine|bassin|jacuzzi|spa|au\s+rez[- ]de[- ]chauss[ée]e|au\s+premier\s+[ée]tage|au\s+deuxi[eè]me\s+[ée]tage|[àa]\s+l['’][ée]tage|combles|[àa]\s+l['’]ext[ée]rieur)\b/i)[0]; // V14.23 (B03) : la piscine borne la portée d'une pièce
   // Au-delà de 65 caractères, une valeur risque d'appartenir à une autre information.
   chunk=chunk.slice(0,65);
 
@@ -391,7 +646,12 @@ function surfaces(text,includeSuspicious=false){
   // This prevents a later correction (e.g. corridor) being stolen by mezzanine/garage/entry.
   const reversed=isSanitaryRoom(m.name)&&t.slice(Math.max(0,m.i-55),m.i).match(/(?:avec\s+)?(\d+(?:[.,]\d+)?)\s*(?:m2|m²|m[eè]tres?\s*carr[ée]s?)\s+de\s*$/i);
   if(reversed){push(m.name,n(reversed[1]),m.i);continue;}
+  // V14.21 : dimensions dictées « séjour de 6 mètres sur 5 » = 30 m².
+  const dim=chunk.match(/(?:\bde\b|\bmesurant\b|\bfait\b|\b:)?\s*(\d+(?:[.,]\d+)?)\s*(?:m[eè]tres?|m)\s+(?:sur|x|par)\s+(\d+(?:[.,]\d+)?)(?:\s*(?:m[eè]tres?|m))?\b/i);
   let sm=chunk.match(/(?:\bde\b|\bmesurant\b|\bfait\b|\b:)?\s*(\d+(?:[.,]\d+)?)\s*(?:m2|m²|m[eè]tres?\s*carr[ée]s?)/i);
+  // V14.23 (B03) : une surface explicite avant une dimension gagne
+  // (« suite parentale de 16 m². Piscine de 7 sur 3 » reste 16 m²).
+  if(dim&&!isSanitaryRoom(m.name)&&(!sm||dim.index<=sm.index)){push(m.name,Math.round(n(dim[1])*n(dim[2])*100)/100,m.i);continue;}
   if(sm){
    if(isSanitaryRoom(m.name)&&(!sanitaryAreaPrefix(chunk.slice(0,sm.index))||/\b(?:le\s+tout|au\s+total|totalit[ée]|ensemble|surface\s+(?:totale|globale)|font|repr[ée]sentent)\b/i.test(chunk.slice(0,sm.index))))continue;
    let area=n(sm[1]);
@@ -425,8 +685,11 @@ function surfaces(text,includeSuspicious=false){
 }
 function declaredPropertySurface(text){
  const units=propertyUnits(text);
- if(units.length)return units.every(u=>u.surface>0)?Math.round(units.reduce((total,u)=>total+u.surface,0)*100)/100:null;
- const matches=[...normalizeDictatedAreas(text).matchAll(/\b(?:mas|immeuble)\s*(?:fait|de|mesure|d[' ]une surface de|surface de|:)\s*(\d+(?:[.,]\d+)?)\s*(?:m2|m²|m[eè]tres?\s*carr[ée]s?)/gi)];
+ if(units.length){const sized=units.filter(u=>u.surface>0);return sized.length?Math.round(sized.reduce((total,u)=>total+u.surface,0)*100)/100:null;}
+ // V14.20 : qualificatifs entre le type et la surface, comme propertyUnits.
+ const solo=normalizeDictatedAreas(text).match(/\b(?:double\s+garage|garage|box|place de parking|parking|local commercial)(?:\s+(?:ferm[ée]|ext[ée]rieure?|int[ée]rieure?|num[ée]rot[ée]e?|privative?))*\s*,?\s*(?:de|fait|mesure|:)?\s*(\d+(?:[.,]\d+)?)\s*m[²2]/i);
+ if(solo&&!/\b(?:maison|villa|appartement|studio|immeuble)\b/i.test(text))return n(solo[1]);
+ const matches=[...normalizeDictatedAreas(text).matchAll(/\b(?:mas|immeuble)(?:\s+(?:de rapport|en pierre|en r\+?\d|en r plus (?:un|deux|trois|\d)|sur (?:deux|trois|quatre|\d+) niveaux?|principal|ind[ée]pendant))*\s*,?\s*(?:fait|de|mesure|d[' ]une surface de|surface de|:)?\s*(\d+(?:[.,]\d+)?)\s*(?:m2|m²|m[eè]tres?\s*carr[ée]s?)/gi)];
  return matches.length?n(matches.at(-1)[1]):null;
 }
 
@@ -446,12 +709,22 @@ function habitableRows(rows,text){
  });
 }
 function explicitCarrez(text){
- const m=clean(text).match(/\b(?:surface\s+)?(?:loi\s+)?carrez\s*(?:de|est|:|fait|mesure)?\s*(\d+(?:[.,]\d+)?)\s*(?:m2|m²|m[eè]tres? carr[ée]s?)/i);
- return m?n(m[1]):null;
+ // V14.20 : « surface/loi Carrez de X » et « X m² loi Carrez » (Carrez après
+ // la surface). « loi caresse » (erreur vocale) n'est acceptée que dans ce
+ // contexte fermé loi/surface, jamais seule.
+ const t=normalizeDictatedAreas(text),values=[];
+ for(const m of t.matchAll(/\b(?:surface\s+)?(?:loi\s+)?(?:carrez|caresse)\s*(?:de|est|:|fait|mesure)?\s*(\d+(?:[.,]\d+)?)\s*m²/gi))values.push(n(m[1]));
+ for(const m of t.matchAll(/\b(\d+(?:[.,]\d+)?)\s*m²\s*(?:en\s+)?(?:loi\s+)?(?:carrez|caresse)\b/gi))values.push(n(m[1]));
+ return values.length?values.at(-1):null;
 }
 function explicitHabitable(t){
- const m=clean(t).match(/\bsurface\s+habitable(?:\s+(?:de|est|:))?\s*(\d+(?:[.,]\d+)?)\s*(?:m2|m²|m[eè]tres?\s*carr[ée]s?)/i);
- return m?n(m[1]):null;
+ // V14.20 : « surface habitable de X », « X m² habitables » et
+ // « habitable de X m² », quelle que soit l'unité dictée.
+ const text=normalizeDictatedAreas(t),values=[];
+ for(const m of text.matchAll(/\bsurface\s+habitable(?:\s+(?:de|est|:))?\s*(\d+(?:[.,]\d+)?)\s*m²/gi))values.push(n(m[1]));
+ for(const m of text.matchAll(/\b(\d+(?:[.,]\d+)?)\s*m²\s+habitables?\b/gi))values.push(n(m[1]));
+ for(const m of text.matchAll(/\bhabitable\s*(?:de|est|:)\s*(\d+(?:[.,]\d+)?)\s*m²/gi))values.push(n(m[1]));
+ return values.length?values.at(-1):null;
 }
 let manualSurfaceRows=[],manualLevels=[];
 function normalizeManualLevels(rows){
@@ -705,7 +978,7 @@ function sanitary(t){
  return rows;
 }
 function heating(t){
- const text=clean(t).replace(/[’]/g,"'");
+ const text=applyOralCorrections(clean(t)).replace(/[’]/g,"'"); // V14.23 (A10)
  const heat=[];
  const add=(rx,label)=>{if(rx.test(text))heat.push(label);};
  // Chaque mode est indépendant : un chauffage secondaire ne remplace jamais le principal.
@@ -727,6 +1000,11 @@ function heating(t){
  if(/\bchaudi[eè]re[^.!?]{0,70}condensation[^.!?]{0,40}gaz\b|\bchaudi[eè]re[^.!?]{0,40}gaz[^.!?]{0,40}condensation\b/i.test(text))heat.push('Chaudière gaz à condensation');
  else if(/\bchaudi[eè]re[^.!?]{0,40}gaz\b/i.test(text))heat.push('Chaudière gaz');
  if(/\bchaudi[eè]re[^.!?]{0,40}(?:fioul|fuel)\b/i.test(text))heat.push('Chaudière fioul');
+ // V14.20 : formulations courantes sans « chaudière » ni équipement nommé.
+ add(/\b(?:chauffage\s+au\s+(?:fioul|fuel)|chaufferie\s+(?:au\s+)?(?:fioul|fuel))\b/i,'Chauffage au fioul');
+ add(/\bchauffage\s+individuel\s+[ée]lectrique\b/i,'Chauffage électrique individuel');
+ add(/\bchauffage\s+[ée]lectrique\b/i,'Chauffage électrique');
+ add(/\bchauffage\s+au\s+gaz\b/i,'Chauffage au gaz');
  if(/\bchaudi[eè]re[^.!?]{0,40}bois\b/i.test(text))heat.push('Chaudière bois');
  if(/\bchaudi[eè]re[^.!?]{0,40}(?:pellets?|granul[ée]s?)\b/i.test(text))heat.push('Chaudière granulés');
  let ecs='';
@@ -735,7 +1013,7 @@ function heating(t){
  else if(/\b(?:eau chaude|ecs|production d[' ]eau chaude)[^.!?]{0,100}chaudi[eè]re\b|\bchaudi[eè]re[^.!?]{0,100}(?:eau chaude|ecs|production d[' ]eau chaude)\b/i.test(text))
    ecs=/condensation/i.test(text)&&/gaz/i.test(text)?'Chaudière gaz à condensation':'Chaudière';
  // V13.61 : une ligne par équipement, quantité explicitement dictée uniquement.
- const equipment=/\b(?:chemin[ée]es?|foyers?|inserts?|po[eê]les?|radiateurs?|convecteurs?|climatisations?|clim|pompes?\s+à\s+chaleur|pac|planchers?\s+chauffants?|chauffage\s+au\s+sol|chaudi[eè]res?|ballons?|cumulus|chauffe.eau)\b/gi;
+ const equipment=/\b(?:chemin[ée]es?|foyers?|inserts?|po[eê]les?|radiateurs?|convecteurs?|climatisations?|clim|pompes?\s+à\s+chaleur|pac|planchers?\s+chauffants?|chauffage\s+au\s+sol|chauffage\s+(?:individuel\s+)?[ée]lectrique|chauffage\s+au\s+(?:fioul|fuel|gaz)|chaufferie\s+(?:au\s+)?(?:fioul|fuel)|chaudi[eè]res?|ballons?|cumulus|chauffe.eau)\b/gi;
  const mentions=[...text.matchAll(equipment)].filter((m,i,all)=>!(i&&/chemin[ée]e/i.test(all[i-1][0])&&/^\s+à\s*$/.test(text.slice(all[i-1].index+all[i-1][0].length,m.index))));
  const rows=[];
  for(let i=0;i<mentions.length;i++){
@@ -758,6 +1036,7 @@ function heating(t){
   }else if(/pompe|pac/i.test(m[0])){label='Pompe à chaleur';const type=fragment.match(/air\s*[/\-]\s*(?:air|eau)/i);if(type)label+=' '+type[0];}
   else if(/clim/i.test(m[0]))label='Climatisation';
   else if(/plancher|chauffage au sol/i.test(m[0]))label='Plancher chauffant';
+  else if(/chauffage|chaufferie/i.test(m[0]))label=/fioul|fuel/i.test(m[0])?'Chauffage au fioul':/gaz/i.test(m[0])?'Chauffage au gaz':/individuel/i.test(m[0])?'Chauffage électrique individuel':'Chauffage électrique';
   if(/chemin[ée]e|foyer/i.test(m[0])&&/d[ée]corati(?:f|ve)s?/i.test(fragment))label='Cheminée décorative (hors chauffage)';
   if(/r[ée]versible/i.test(fragment))label+=' réversible';
   // Ne jamais utiliser un fragment libre comme détail : seuls des attributs
@@ -806,15 +1085,16 @@ function workRemiseAt(t,index,length){
  return /^\s+(?:(?:en|aux?|à)\s+(?:normes?|neuf|niveau|jour|service|[ée]tat)|[ée]normes?\s+[ée]lectri)/i.test(after);
 }
 function annexes(t){
- const text=clean(t),rows=[],shared=sharedAnnexAreas(t);
+ const text=applyOralCorrections(clean(t)),rows=[],shared=sharedAnnexAreas(t);
  const types=[
- ['Grange',/\bgranges?\b/gi],['Garage',/\bgarages?\b/gi],['Cave',/\bcaves?\b/gi],
+ ['Grange',/\bgranges?\b/gi],['Garage',/\bgarages?\b/gi],['Cave',/\bcaves?\b/gi],['Balcon',/\bbalcons?\b/gi],['Annexe',/\bannexes?\s+(?:ind[ée]pendantes?\s+)?(?:de\s+\d|comprenant|avec)/gi],['Gîte',/\bg[îi]tes?\b/gi],
  ['Local piscine',/\b(?:local|locaux)\s+(?:technique\s+)?(?:de\s+)?piscine\b/gi],
  ['Chalet en bois',/\bchalets?\s+(?:en\s+)?bois\b/gi],['Chalet',/\bchalets?\b/gi],
  ['Mazet en pierre',/\bmazets?\s+(?:en\s+)?pierre\b/gi],['Mazet',/\bmazets?\b/gi],
  ["Cuisine d'été",/\bcuisines?\s+d[' ]été/gi],['Loggia',/\blogg?ias?\b/gi],
  ['Terrasse couverte',/\bterrasses?\s+couvertes?\b/gi],['Terrasse',/\bterrasses?\b/gi],
- ['Buanderie',/\bbuanderies?\b/gi],['Cellier',/\bcelliers?\b/gi],
+ // V14.23 (A09) : buanderie et cellier sont des pièces intérieures déjà
+ // comptées dans les surfaces ; les lister aussi en annexes les doublait.
  ['Atelier',/\bateliers?\b/gi],['Remise',/\bremises?\b/gi],
  ['Dépendance',/\bdépendances?\b/gi],['Hangar',/\bhangars?\b/gi],
  ['Abri de jardin',/\babris?\s+de\s+jardin\b/gi],['Cabanon',/\bcabanons?\b/gi],
@@ -834,6 +1114,9 @@ function annexes(t){
  for(const [name,rx] of types){
   for(const m of text.matchAll(rx)){
    if(name==='Remise'&&workRemiseAt(text,m.index,m[0].length))continue;
+   // V14.20 : annexe niée (« sans garage », « pas de cave », « aucun
+   // balcon », « ni cave ni garage ») jamais inventée.
+   if(/(?:sans|pas\s+de|aucune?|ni(?:\s+de)?)\s*$/i.test(text.slice(Math.max(0,m.index-20),m.index)))continue;
    if(hits.some(h=>m.index>=h.pos&&m.index<h.end))continue;
    hits.push({name,pos:m.index,end:m.index+m[0].length,match:m[0]});
   }
@@ -967,7 +1250,7 @@ function structure(t){
 }
 
 function exteriors(t){
- const text=clean(t),rows=[];
+ const text=applyOralCorrections(clean(t)),rows=[];
  const types=[
  ['Piscine',/(?<!\b(?:local|locaux)\s)(?<!\blocal\s+technique\s)\bpiscines?\b/gi],['Bassin de baignade',/\bbassins?\s+de\s+baignade\b/gi],['Bassin',/\bbassins?\b/gi],
  ['Jardin d’agrément',/\bjardins?\s+d[' ]agr[ée]ment\b/gi],['Jardin paysager',/\bjardins?\s+paysagers?\b/gi],['Jardin',/\bjardins?\b/gi],
@@ -994,6 +1277,8 @@ function exteriors(t){
  ];
  const hits=[];
  for(const [name,rx] of types){for(const m of text.matchAll(rx)){
+   // V14.20 : extérieur nié (« pas de piscine », « sans terrasse ») exclu.
+   if(/(?:sans|pas\s+de|aucune?|ni(?:\s+de)?)\s*$/i.test(text.slice(Math.max(0,m.index-20),m.index)))continue;
    if(hits.some(h=>m.index>=h.pos&&m.index<h.end))continue;
    hits.push({name,pos:m.index,end:m.index+m[0].length});
  }}
@@ -1003,6 +1288,7 @@ function exteriors(t){
    const d=[];
    const dim=fragment.match(/(\d+(?:[.,]\d+)?)\s*(?:m[eè]tres?|m)?\s*(?:sur|x|×|par)\s*(\d+(?:[.,]\d+)?)\s*(?:m[eè]tres?|m)?/i);
    if(dim)d.push('Dimensions '+dim[1].replace(',','.')+' × '+dim[2].replace(',','.')+' m');
+   if(dim)d.push('Surface '+(Math.round(n(dim[1])*n(dim[2])*100)/100)+' m²'); // V14.23 (B03) : piscine extérieure chiffrée, jamais attribuée à une pièce
    const area=fragment.match(/(\d+(?:[.,]\d+)?)\s*m\s*(?:²|2)(?!\d)/i);
    if(area)d.push('Surface '+area[1].replace(',','.')+' m²');
    for(const [rx,label] of [
@@ -1185,12 +1471,23 @@ function fillVisitExtras(t){
  const set=(id,value)=>{const el=$('#'+id);if(el&&(!el.value.trim()||el.value===el.dataset.dictationValue)){el.value=value;el.dataset.dictationValue=value;}};
  const text=normalizeDictatedAreas(t);
  const charges=[];
- const rx=/\bcharges?\b[^.!?;\d]{0,85}?(\d+(?:[.,]\d+)?)\s*(?:euros?|€)?\s*(?:environ\s*)?(?:par\s+(an|mois)|annuell?e?s?|mensuell?e?s?)/gi;
- for(const m of text.matchAll(rx)){const monthly=m[2]==='mois'||/mensuel/i.test(m[0]);charges.push({index:m.index,value:n(m[1])*(monthly?12:1),note:(/environ/i.test(m[0])?'Montant approximatif déclaré. ':'')+(monthly?'Charges mensuelles '+m[1]+' × 12 : montant annualisé. ':'Charges annuelles déclarées. ')})}
+ // V14.20 : périodes trimestre/semestre en plus d'année/mois ; les milliers
+ // espacés (« 1 450 euros ») sont déjà recollés par normalizeDictatedAreas.
+ const rx=/\bcharges?\b[^.!?;\d]{0,85}?(\d+(?:[.,]\d+)?)\s*(?:euros?|€)?\s*(?:environ\s*)?(?:par\s+(an|mois|trimestre|semestre)|annuell?e?s?|mensuell?e?s?|trimestriell?e?s?|semestriell?e?s?)/gi;
+ for(const m of text.matchAll(rx)){
+  const period=m[2]||(/mensuel/i.test(m[0])?'mois':/trimestriel/i.test(m[0])?'trimestre':/semestriel/i.test(m[0])?'semestre':'an');
+  const factor={an:1,mois:12,trimestre:4,semestre:2}[period];
+  charges.push({index:m.index,value:n(m[1])*factor,note:(/environ/i.test(m[0])?'Montant approximatif déclaré. ':'')+(factor>1?'Charges par '+period+' '+m[1]+' × '+factor+' : montant annualisé. ':'Charges annuelles déclarées. ')});
+ }
  const prefix=/\bcharges?\s+annuell?e?s?\s*(?:de|:|sont|font|environ)?\s*(\d+(?:[.,]\d+)?)/gi;
  for(const m of text.matchAll(prefix))charges.push({index:m.index,value:n(m[1]),note:(/environ/i.test(m[0])?'Montant approximatif déclaré. ':'')+'Charges annuelles déclarées. '});
  const monthlyPrefix=/\bcharges?\s+(?:de\s+copropri[ée]t[ée]\s+)?mensuell?e?s?\s*(?:de|:|sont|font|environ)?\s*(\d+(?:[.,]\d+)?)/gi;
  for(const m of text.matchAll(monthlyPrefix))charges.push({index:m.index,value:n(m[1])*12,note:(/environ/i.test(m[0])?'Montant approximatif déclaré. ':'')+'Charges mensuelles '+m[1]+' × 12 : montant annualisé. '});
+ // V14.21 : « charges trimestrielles de 420 euros » en préfixe.
+ for(const m of text.matchAll(/\bcharges?\s+(?:de\s+copropri[ée]t[ée]\s+)?(trimestriell?e?s?|semestriell?e?s?)\s*(?:de|:|sont|font|environ)?\s*(\d+(?:[.,]\d+)?)/gi)){
+  const factor=/trimestriel/i.test(m[1])?4:2,period=factor===4?'trimestre':'semestre';
+  charges.push({index:m.index,value:n(m[2])*factor,note:'Charges par '+period+' '+m[2]+' × '+factor+' : montant annualisé. '});
+ }
  const amount=charges.sort((a,b)=>a.index-b.index).at(-1);
  if(amount){
   const chargeField=$('#estCharges'),manualCharge=chargeField.value.trim()&&chargeField.value!==chargeField.dataset.dictationValue;
@@ -1198,7 +1495,13 @@ function fillVisitExtras(t){
   const scope=[];if(/assurance\s+de\s+l[' ]immeuble/i.test(text))scope.push('assurance de l’immeuble');
   if(/[ée]lectricit[ée]\s+(?:des?\s+)?parties?\s+communes?/i.test(text))scope.push('électricité des parties communes');
   set('estChargesDetails',(manualCharge?'Montant annuel renseigné manuellement ; dernière dictée : '+amount.value.toLocaleString('fr-FR')+' € annualisés, à rapprocher du montant retenu. ':amount.note)+(scope.length?'Postes cités : '+scope.join(' ; ')+'. ':'')+'Périmètre appartement / studio à confirmer si non précisé.');
- }else{set('estCharges','');set('estChargesDetails','')}
+ }else{
+  // V14.20 : montant de charges sans période signalé, jamais annualisé au
+  // hasard ni jeté en silence.
+  const noPeriod=text.match(/\bcharges?\b[^.!?;\d]{0,85}?(\d+(?:[.,]\d+)?)\s*(?:euros?|€)\b(?!\s*(?:par\s+(?:an|mois|trimestre|semestre)|annuell?e?s?|mensuell?e?s?))/i);
+  set('estCharges','');
+  set('estChargesDetails',noPeriod?'Charges dictées de '+noPeriod[1]+' € sans période précisée : montant non annualisé, période à confirmer.':'');
+ }
  const syndic=text.match(/\bsyndic\s+(?:(?:est|et|:)\s+)?(b[ée]n[ée]vole|professionnel)\b/i);
  const syndicNeg=syndic&&/(?:pas de|aucun)\s*$/i.test(text.slice(Math.max(0,syndic.index-20),syndic.index));
  set('estSyndic',syndic&&!syndicNeg?'Syndic '+syndic[1].toLowerCase():'');
@@ -1256,6 +1559,8 @@ function fillConstructionExtras(t){
  set('#estHotWater',equipmentRows.filter(r=>r[0]==="Production d'eau chaude").map(equipmentText).join(' · '));
  const nets=[];
  if(/fosse septique/i.test(norm))nets.push('Assainissement individuel — fosse septique');
+ if(/fosse toutes eaux/i.test(norm))nets.push('Assainissement individuel — fosse toutes eaux');
+ if(/micro[- ]?station/i.test(norm))nets.push('Assainissement individuel — micro-station');
  if(/fosse septique[^.!?]{0,100}vidange|vidange[^.!?]{0,100}fosse septique/i.test(norm))nets.push('Vidange signalée — date à vérifier');
  if(/tout[- ]à[- ]l['’ ]?[ée]gout/i.test(norm))nets.push('Tout-à-l’égout');
  set('#estNetworks',uniq(nets).join(' · '));
@@ -1285,7 +1590,7 @@ async function render(){
  if(suggestedType&&(!typeField.value||typeField.value===typeField.dataset.dictationValue||low(typeField.value)===low(typ))){typeField.value=suggestedType;typeField.dataset.dictationValue=suggestedType;}
  applyPropertyTheme();
  $('#propertyUnitsJSON').value=JSON.stringify(units.length>1?units:[]);
- const surfaceAlerts=sanitarySurfaceWarnings(t);
+ const surfaceAlerts=[...sanitarySurfaceWarnings(t),...dictationAmbiguityWarnings(t)]; // V14.23 (B06)
  const ss=surfaces(t), habRows=habitableRows(ss,t), total=habRows.reduce((a,x)=>a+x.val,0);
  const habDeclared=explicitHabitable(t), announced=declaredPropertySurface(t), carrez=explicitCarrez(t);
  $('#surfaceHab').dataset.needsReview=String(surfaceAlerts.length>0&&habDeclared==null);
@@ -1898,7 +2203,7 @@ function go(index){q('#visitMode').value='steps';showStep(index,true);q('#visitS
 document.querySelectorAll('#visitSteps [data-step]').forEach(b=>b.addEventListener('click',()=>go(b.dataset.step)));q('#visitPrev')?.addEventListener('click',()=>go(step-1));q('#visitNext')?.addEventListener('click',()=>go(step+1));q('#showAllSteps')?.addEventListener('click',()=>{q('#visitMode').value=all?'steps':'all';showStep(step);});
 // La transformation conserve l’étape et la position courantes pour relire la dictée et le cadastre.
 const amount=selector=>Number((q(selector)?.textContent||'').replace(/[^0-9,.-]/g,'').replace(',','.'))||0;
-function ledgerRows(forExport=false){const box=q('#estimationResults');if(!box?.querySelector('.estimationValueAmount'))return [];if(forExport&&box.dataset.adjusted==='true')return [['Méthode','Montant retenu après décision du conseiller'],['Justification',field('validatedReason')||'À préciser'],['Fourchettes','Montant retenu marge conventionnelle ±15 %, arrondie au millier, indépendante de la dispersion des ventes']];let raw={},proposal={};try{raw=JSON.parse(box.dataset.rawDvfEstimate||'{}');proposal=JSON.parse(box.dataset.originalEstimate||'{}');}catch{}const rows=[];if(raw.centrale>0)rows.push(['Base des ventes DVF avant correction',money(raw.centrale)]);const components=proposal.qualityComponents?.length?proposal.qualityComponents:(window.estimiaQualityComponentsForExport?.()||[]);if(components.length)for(const [label,value]of components)rows.push([label,money(value)]);if(raw.centrale>0&&proposal.centrale>0)rows.push(['Incidence totale des corrections',money(proposal.centrale-raw.centrale)]);if(field('estQualityReason'))rows.push(['Justification des ajustements',field('estQualityReason')]);else if(Number(field('estOtherAdjustment')))rows.push(['Justification des ajustements','Non renseignée — ajustement à justifier avant remise au propriétaire']);if(proposal.centrale>0)rows.push(['Proposition après corrections',money(proposal.centrale)]);if(box.dataset.adjusted==='true')rows.push(['Montant retenu par le conseiller',money(amount('#estimationResults .estimationValueAmount'))]);rows.push(['Portée des corrections',q('#estimationResults .estimationExplanation')?.textContent||'']);return forExport?rows.filter(([k])=>k!=='Portée des corrections'):rows;}
+function ledgerRows(forExport=false){const box=q('#estimationResults');if(!box?.querySelector('.estimationValueAmount'))return [];if(forExport&&box.dataset.manualEstimate==='true')return [['Méthode','Avis de valeur manuel du conseiller — aucune estimation statistique DVF'],['Motif DVF',box.dataset.dvfRefusal||'Estimation statistique DVF indisponible'],['Justification',field('validatedReason')||'À préciser'],['Fourchettes','Montant manuel, marge conventionnelle ±15 % (convention interne sans fondement statistique), arrondie au millier ; ce n’est pas un intervalle de confiance']];if(forExport&&box.dataset.adjusted==='true')return [['Méthode','Montant retenu après décision du conseiller'],['Justification',field('validatedReason')||'À préciser'],['Fourchettes','Montant retenu, marge conventionnelle ±15 % (convention interne sans fondement statistique), arrondie au millier, indépendante de la dispersion des ventes']];let raw={},proposal={};try{raw=JSON.parse(box.dataset.rawDvfEstimate||'{}');proposal=JSON.parse(box.dataset.originalEstimate||'{}');}catch{}const rows=[];if(raw.centrale>0)rows.push(['Base des ventes DVF avant correction',money(raw.centrale)]);const components=proposal.qualityComponents?.length?proposal.qualityComponents:(window.estimiaQualityComponentsForExport?.()||[]);if(components.length)for(const [label,value]of components)rows.push([label,money(value)]);if(raw.centrale>0&&proposal.centrale>0)rows.push(['Incidence totale des corrections',money(proposal.centrale-raw.centrale)]);if(field('estQualityReason'))rows.push(['Justification des ajustements',field('estQualityReason')]);else if(Number(field('estOtherAdjustment')))rows.push(['Justification des ajustements','Non renseignée — ajustement à justifier avant remise au propriétaire']);if(proposal.centrale>0)rows.push(['Proposition après corrections',money(proposal.centrale)]);if(box.dataset.adjusted==='true')rows.push(['Montant retenu par le conseiller',money(amount('#estimationResults .estimationValueAmount'))]);rows.push(['Portée des corrections',q('#estimationResults .estimationExplanation')?.textContent||'']);return forExport?rows.filter(([k])=>k!=='Portée des corrections'):rows;}
 window.estimiaCalculationRows=()=>ledgerRows(true);
 function renderLedger(){const rows=ledgerRows();q('#calculationLedger').innerHTML=rows.length?'<h3>Comprendre le montant proposé</h3><dl>'+rows.map(([k,v])=>'<div><dt>'+escape(k)+'</dt><dd>'+escape(v)+'</dd></div>').join('')+'</dl>':'<h3>Comprendre le montant proposé</h3><p class="small">Après le calcul : base DVF, incidence des corrections et montant retenu. Les hypothèses et travaux déclarés restent détaillés.</p>';}
 const conclusionIds=['owner','address','cadCommune','type','surfaceHab','surfaceCarrez','estCondition','estPlannedWorks','estStrongPoints','estLimitations','estValueWorks','estComparableReason','exportAdvisorName','exportAgency','exportAdvisorPhone','validatedReason'];
@@ -1907,7 +2212,7 @@ function checkConclusion(){if(window.estimiaRestoringCase)return;const e=q('#est
 window.estimiaClientConclusionForExport=()=>{checkConclusion();return q('#includeClientConclusion')?.checked?field('estClientConclusion').trim():'';};
 q('#includeClientConclusion')?.addEventListener('change',()=>{if(q('#includeClientConclusion').checked){q('#clientConclusionSignature').value=signature();q('#clientConclusionStatus').textContent='Conclusion incluse après relecture.';}});
 q('#estClientConclusion')?.addEventListener('input',()=>{const e=q('#estClientConclusion');if(!q('#clientConclusionSignature').value)q('#clientConclusionSignature').value=signature();q('#clientConclusionStatus').textContent='Conclusion facultative : relisez le texte avant de choisir son inclusion dans les documents.';});
-q('#generateClientConclusion')?.addEventListener('click',async()=>{const status=q('#clientConclusionStatus');try{await window.estimiaEnsureCurrentEstimate?.();const central=q('#estimationResults .estimationValueAmount')?.textContent,bounds=[...document.querySelectorAll('#estimationResults .estimationRangeAmount')].map(e=>e.textContent);if(!central){status.textContent='Calculez une estimation avant de rédiger la conclusion.';return;}const lines=[];if(field('owner'))lines.push('À l’attention de '+field('owner'));lines.push('Notre avis de valeur porte sur '+(window.estimiaDossierPropertyType?.()||field('type')||'le bien')+(field('surfaceHab')?' de '+Number(field('surfaceHab')).toLocaleString('fr-FR')+' m²':'')+(field('address')?', situé '+field('address'):'')+(field('cadCommune')&&!field('address').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().includes(field('cadCommune').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase())?', à '+field('cadCommune'):'')+'. Les surfaces et caractéristiques sont celles relevées dans ce dossier.');if(field('estStrongPoints'))lines.push('Les éléments favorables retenus sont les suivants : '+field('estStrongPoints'));if(field('estLimitations'))lines.push('Les points de vigilance sont les suivants : '+field('estLimitations'));const works=field('estValueWorks')||field('estPlannedWorks');if(works)lines.push('Travaux à envisager selon les informations disponibles : '+works);lines.push('Au regard des ventes comparables retenues et des corrections détaillées dans le dossier, la valeur centrale '+(field('validatedPrice')?'retenue par le conseiller':'proposée à titre indicatif')+' est de '+central+(bounds.length===2?', pour une fourchette de '+bounds[0]+' à '+bounds[1]:'')+'.');if(field('validatedReason'))lines.push('Motif du montant retenu : '+field('validatedReason'));if(field('estComparableReason'))lines.push('Choix des références : '+field('estComparableReason'));lines.push('Cet avis est établi à partir des informations disponibles à la date du dossier. Les prix des annonces sont des prix demandés ; les hypothèses d’état et de travaux doivent être confrontées aux comparables et, le cas échéant, aux devis. Les diagnostics non communiqués restent à vérifier.');lines.push([field('exportAdvisorName'),field('exportAgency'),field('exportAdvisorPhone')].filter(Boolean).join('\n'));const e=q('#estClientConclusion');e.value=lines.join('\n\n');q('#clientConclusionSignature').value=signature();q('#includeClientConclusion').checked=false;status.textContent='Proposition rédigée : relisez les informations et adaptez le texte avant remise au propriétaire.';e.dispatchEvent(new Event('input',{bubbles:true}));window.estimiaRefreshEquipmentHeights?.();}catch(e){status.textContent=e.message;}});
+q('#generateClientConclusion')?.addEventListener('click',async()=>{const status=q('#clientConclusionStatus');try{await window.estimiaEnsureCurrentEstimate?.();const central=q('#estimationResults .estimationValueAmount')?.textContent,bounds=[...document.querySelectorAll('#estimationResults .estimationRangeAmount')].map(e=>e.textContent);if(!central){status.textContent='Calculez une estimation avant de rédiger la conclusion.';return;}const lines=[];if(field('owner'))lines.push('À l’attention de '+field('owner'));lines.push('Notre avis de valeur porte sur '+(window.estimiaDossierPropertyType?.()||field('type')||'le bien')+(field('surfaceHab')?' de '+Number(field('surfaceHab')).toLocaleString('fr-FR')+' m²':'')+(field('address')?', situé '+field('address'):'')+(field('cadCommune')&&!field('address').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().includes(field('cadCommune').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase())?', à '+field('cadCommune'):'')+'. Les surfaces et caractéristiques sont celles relevées dans ce dossier.');if(field('estStrongPoints'))lines.push('Les éléments favorables retenus sont les suivants : '+field('estStrongPoints'));if(field('estLimitations'))lines.push('Les points de vigilance sont les suivants : '+field('estLimitations'));const works=field('estValueWorks')||field('estPlannedWorks');if(works)lines.push('Travaux à envisager selon les informations disponibles : '+works);if(q('#estimationResults')?.dataset.manualEstimate==='true'&&q('#estimationResults')?.dataset.manualStale==='true'){lines.push('L’avis de valeur manuel de ce dossier est périmé (état ou travaux modifiés depuis sa validation) : il ne doit pas être remis en l’état. Revalidez-le explicitement avec une nouvelle justification avant remise.');}else if(q('#estimationResults')?.dataset.manualEstimate==='true'){lines.push('Le calcul statistique DVF n’a pas pu produire d’estimation pour ce bien'+(q('#estimationResults').dataset.dvfRefusal?' ('+q('#estimationResults').dataset.dvfRefusal+')':'')+'. Au regard des comparables examinés manuellement et des éléments détaillés dans le dossier, l’avis de valeur manuel retenu par le conseiller est de '+central+(bounds.length===2?', pour une fourchette conventionnelle de '+bounds[0]+' à '+bounds[1]:'')+'. Aucune estimation statistique n’est présentée.');}else lines.push('Au regard des ventes comparables retenues et des corrections détaillées dans le dossier, la valeur centrale '+(field('validatedPrice')?'retenue par le conseiller':'proposée à titre indicatif')+' est de '+central+(bounds.length===2?', pour une fourchette de '+bounds[0]+' à '+bounds[1]:'')+'.');if(field('validatedReason'))lines.push('Motif du montant retenu : '+field('validatedReason'));if(field('estComparableReason'))lines.push('Choix des références : '+field('estComparableReason'));lines.push('Cet avis est établi à partir des informations disponibles à la date du dossier. Les prix des annonces sont des prix demandés ; les hypothèses d’état et de travaux doivent être confrontées aux comparables et, le cas échéant, aux devis. Les diagnostics non communiqués restent à vérifier.');lines.push([field('exportAdvisorName'),field('exportAgency'),field('exportAdvisorPhone')].filter(Boolean).join('\n'));const e=q('#estClientConclusion');e.value=lines.join('\n\n');q('#clientConclusionSignature').value=signature();q('#includeClientConclusion').checked=false;status.textContent='Proposition rédigée : relisez les informations et adaptez le texte avant remise au propriétaire.';e.dispatchEvent(new Event('input',{bubbles:true}));window.estimiaRefreshEquipmentHeights?.();}catch(e){status.textContent=e.message;}});
 function refreshAssets(){for(const [key,id]of [['exportLogoData','exportLogoPreview'],['exportAdvisorPhotoData','exportAdvisorPhotoPreview']]){const img=q('#'+id),value=field(key);img.hidden=!value;if(value)img.src=value;else img.removeAttribute('src');}}
 async function importAsset(input,target){const f=input.files?.[0];if(!f)return;const status=q('#brandStatus');try{if(!/^image\/(?:png|jpeg|webp)$/.test(f.type)||f.size>5*1024*1024)throw Error('Choisis une image PNG, JPEG ou WebP de moins de 5 Mo.');const raw=await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=reject;r.readAsDataURL(f);});const img=await new Promise((resolve,reject)=>{const im=new Image();im.onload=()=>resolve(im);im.onerror=()=>reject(Error('Image illisible.'));im.src=raw;});const scale=Math.min(1,640/Math.max(img.width,img.height)),canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(img.width*scale));canvas.height=Math.max(1,Math.round(img.height*scale));canvas.getContext('2d').drawImage(img,0,0,canvas.width,canvas.height);q('#'+target).value=canvas.toDataURL('image/png');q('#'+target).dispatchEvent(new Event('input',{bubbles:true}));refreshAssets();status.textContent='Image ajoutée au dossier et aux prochains documents.';}catch(e){status.textContent=e.message;}finally{input.value='';}}
 q('#exportLogoFile')?.addEventListener('change',e=>importAsset(e.target,'exportLogoData'));q('#exportAdvisorPhotoFile')?.addEventListener('change',e=>importAsset(e.target,'exportAdvisorPhotoData'));for(const [button,target]of [['removeExportLogo','exportLogoData'],['removeExportAdvisorPhoto','exportAdvisorPhotoData']])q('#'+button)?.addEventListener('click',()=>{q('#'+target).value='';q('#'+target).dispatchEvent(new Event('input',{bubbles:true}));refreshAssets();});q('#exportThemeColor')?.addEventListener('input',()=>{q('#exportUseBrandColor').checked=true;});
@@ -2070,10 +2375,10 @@ document.addEventListener('estimia:case-ready',()=>{fibreController?.abort();epo
 /* V14.06 — historique interne et indicateurs issus des références, distincts de la marge. */
 (()=>{'use strict';const q=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),money=n=>Number(n||0).toLocaleString('fr-FR')+' €';
 function readHistory(){try{return JSON.parse(q('#priceHistoryJSON').value||'[]')}catch{return []}}
-function renderHistory(){const rows=readHistory();q('#priceHistoryPanel').innerHTML='<details><summary>Historique interne des montants ('+rows.length+')</summary><p>Conservé avec la sauvegarde du dossier ; non imprimé dans le dossier client. Ce journal local n’est ni signé ni infalsifiable.</p>'+rows.map(r=>'<p>'+esc(new Date(r.date).toLocaleString('fr-FR'))+' · '+esc(r.author)+' · '+esc(r.kind)+' : '+esc(money(r.previous))+' → '+esc(money(r.retained))+'<br>Proposition calculée : '+esc(money(r.calculated))+' · Motif : '+esc(r.reason)+'</p>').join('')+'</details>';}
-window.estimiaRecordPrice=kind=>{if(window.estimiaRestoringCase)return;const box=q('#estimationResults');let calculated=0;try{calculated=JSON.parse(box.dataset.originalEstimate||'{}').centrale||0}catch{}const retained=Number((box.querySelector('.estimationValueAmount')?.textContent||'').replace(/[^\d,.-]/g,'').replace(',','.'));if(!(retained>0))return;const history=readHistory(),reason=kind==='retenu'?q('#estAdjustmentReason').value.trim():(q('#estQualityReason').value.trim()||q('#qualityAdjustmentStatus').textContent||'Calcul DVF et ajustements déclarés');const author=kind==='retenu'?(q('#priceHistoryAuthor').value.trim()||'Non identifié'):'ESTIM’IA — calcul automatique';const previous=history.at(-1)?.retained||calculated;const last=history.at(-1);if(last&&last.kind===kind&&last.retained===retained&&last.reason===reason&&last.author===author)return;history.push({date:new Date().toISOString(),kind,calculated,retained,previous,author,reason});q('#priceHistoryJSON').value=JSON.stringify(history);q('#priceHistoryJSON').dispatchEvent(new Event('input',{bubbles:true}));document.dispatchEvent(new Event('estimia:price-recorded'));renderHistory();};
+function renderHistory(){const rows=readHistory();q('#priceHistoryPanel').innerHTML='<details><summary>Historique interne des montants ('+rows.length+')</summary><p>Conservé avec la sauvegarde du dossier ; non imprimé dans le dossier client. Ce journal local n’est ni signé ni infalsifiable.</p>'+rows.map(r=>'<p>'+esc(new Date(r.date).toLocaleString('fr-FR'))+' · '+esc(r.author)+' · '+esc(r.kind)+' : '+esc(r.previous?money(r.previous):'—')+' → '+esc(money(r.retained))+'<br>'+(r.manual?'Avis de valeur manuel — aucune proposition statistique DVF'+(r.dvfRefusal?' ('+esc(r.dvfRefusal)+')':''):'Proposition calculée : '+esc(money(r.calculated)))+' · Motif : '+esc(r.reason)+'</p>').join('')+'</details>';}
+window.estimiaRecordPrice=kind=>{if(window.estimiaRestoringCase)return;const box=q('#estimationResults');const manual=box.dataset.manualEstimate==='true';let calculated=0;try{calculated=manual?0:JSON.parse(box.dataset.originalEstimate||'{}').centrale||0}catch{}const retained=Number((box.querySelector('.estimationValueAmount')?.textContent||'').replace(/[^\d,.-]/g,'').replace(',','.'));if(!(retained>0))return;const history=readHistory(),reason=kind==='retenu'?q('#estAdjustmentReason').value.trim():(q('#estQualityReason').value.trim()||q('#qualityAdjustmentStatus').textContent||'Calcul DVF et ajustements déclarés');const author=kind==='retenu'?(q('#priceHistoryAuthor').value.trim()||'Non identifié'):'ESTIM’IA — calcul automatique';const previous=history.at(-1)?.retained||calculated||null;const last=history.at(-1);if(last&&last.kind===kind&&last.retained===retained&&last.reason===reason&&last.author===author)return;history.push({date:new Date().toISOString(),kind,calculated:manual?null:calculated,retained,previous,author,reason,...(manual?{manual:true,dvfRefusal:box.dataset.dvfRefusal||''}:{})});q('#priceHistoryJSON').value=JSON.stringify(history);q('#priceHistoryJSON').dispatchEvent(new Event('input',{bubbles:true}));document.dispatchEvent(new Event('estimia:price-recorded'));renderHistory();};
 function quantile(values,p){const i=(values.length-1)*p,a=Math.floor(i);return values[a]+(values[Math.min(a+1,values.length-1)]-values[a])*(i-a);}
-window.estimiaMarketEvidenceSections=()=>{let base;try{base=JSON.parse(q('#estimationResults').dataset.dvfBase||'null')}catch{}if(!base)return [];const groups=base.unitBases?.length?base.unitBases.map(v=>({label:v.unit.label,value:v.value})):[{label:'Votre bien',value:base}];return [{title:'Portée des fourchettes',rows:[['Marge conventionnelle','±15 % autour de la valeur centrale, après corrections et arrondis ; indépendante de la dispersion des ventes. Ce n’est pas un intervalle de confiance.']]},...groups.map(g=>{const refs=g.value.comparables||[],v=refs.map(c=>Number(c.prix_m2)).filter(x=>Number.isFinite(x)&&x>0).sort((a,b)=>a-b);const rows=[['Ventes retenues',String(g.value.nombre??refs.length)],['Références détaillées disponibles',String(refs.length)],['Période',String(g.value.periode_debut||'Non renseignée')+' → '+String(g.value.periode_fin||'Non renseignée')]];if(v.length)rows.push(['Médiane €/m² des références détaillées',money(quantile(v,.5))+'/m²'],['Quartiles Q1 — Q3',money(quantile(v,.25))+' — '+money(quantile(v,.75))+'/m²'],['Écart interquartile',money(quantile(v,.75)-quantile(v,.25))+'/m²']);rows.push(['Limites',(v.length<5?'Échantillon détaillé réduit (seuil interne de 5 références) : analyse fragile. ':'')+(refs.length<Number(g.value.nombre||0)?'Statistiques calculées sur les références détaillées disponibles, pas sur la totalité des ventes retenues. ':'')+'Quartiles interpolés, descriptifs de cet échantillon uniquement. Ni probabilité ni garantie de prix.']);return {title:'Ventes DVF — '+g.label,rows};})];};
+window.estimiaMarketEvidenceSections=()=>{if(q('#estimationResults')?.dataset.manualEstimate==='true')return [];let base;try{base=JSON.parse(q('#estimationResults').dataset.dvfBase||'null')}catch{}if(!base)return [];const groups=base.unitBases?.length?base.unitBases.map(v=>({label:v.unit.label,value:v.value})):[{label:'Votre bien',value:base}];return [{title:'Portée des fourchettes',rows:[['Marge conventionnelle','±15 % autour de la valeur centrale, après corrections et arrondis ; convention interne sans fondement statistique, indépendante de la dispersion des ventes. Ce n’est pas un intervalle de confiance.']]},...groups.map(g=>{const refs=g.value.comparables||[],v=refs.map(c=>Number(c.prix_m2)).filter(x=>Number.isFinite(x)&&x>0).sort((a,b)=>a-b);const rows=[['Ventes retenues',String(g.value.nombre??refs.length)],['Références détaillées disponibles',String(refs.length)],['Période',String(g.value.periode_debut||'Non renseignée')+' → '+String(g.value.periode_fin||'Non renseignée')]];if(v.length)rows.push(['Médiane €/m² des références détaillées',money(quantile(v,.5))+'/m²'],['Quartiles Q1 — Q3',money(quantile(v,.25))+' — '+money(quantile(v,.75))+'/m²'],['Écart interquartile',money(quantile(v,.75)-quantile(v,.25))+'/m²']);rows.push(['Limites',(v.length<5?'Échantillon détaillé réduit (seuil interne de 5 références) : analyse fragile. ':'')+(refs.length<Number(g.value.nombre||0)?'Statistiques calculées sur les références détaillées disponibles, pas sur la totalité des ventes retenues. ':'')+'Quartiles interpolés, descriptifs de cet échantillon uniquement. Ni probabilité ni garantie de prix.']);return {title:'Ventes DVF — '+g.label,rows};})];};
 window.estimiaRenderMarketEvidence=()=>{let host=q('#marketEvidence');if(!host){host=document.createElement('section');host.id='marketEvidence';host.className='proGroup';q('#estimationResults').after(host);}const sections=window.estimiaMarketEvidenceSections();host.innerHTML=sections.map(s=>'<h3>'+esc(s.title)+'</h3><dl>'+s.rows.map(([k,v])=>'<dt>'+esc(k)+'</dt><dd>'+esc(v)+'</dd>').join('')+'</dl>').join('');};document.addEventListener('estimia:case-ready',()=>{renderHistory();window.estimiaRenderMarketEvidence();});renderHistory();})();
 
 (()=>{const q=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));function render(){let units=[],settings={};try{units=JSON.parse(q('#propertyUnitsJSON').value||'[]');settings=JSON.parse(q('#unitAdjustmentsJSON').value||'{}')}catch{}const host=q('#unitPriceAdjustments');host.hidden=units.length<2&&!Object.values(settings).some(v=>v.method==='budget');host.innerHTML='<h3>Travaux nets par logement (facultatif)</h3><p>Un budget remplace la décote d’état du logement concerné. Les autres logements conservent leur état. Ne cumulez pas avec un budget global. Aucune dépense n’est déduite sans choix explicite.</p>'+[...new Map([...units.map(u=>[u.key||u.label,u.label]),...Object.keys(settings).filter(k=>!units.some(u=>(u.key||u.label)===k)).map(k=>[k,k+' — logement retiré, désactivez son budget'])])].map(([k,label])=>{const v=settings[k]||{};return '<fieldset data-unit-budget="'+esc(k)+'"><legend>'+esc(label)+'</legend><label>Méthode<select data-unit-adjust="method"><option value="etat">État déclaré / réglage global</option><option value="budget" '+(v.method==='budget'?'selected':'')+'>Budget net de travaux spécifique</option></select></label><label>Budget net (€)<input data-unit-adjust="budget" type="number" min="0" step="100" value="'+esc(v.budget??'')+'"></label><label>Justification du budget<textarea data-unit-adjust="reason">'+esc(v.reason||'')+'</textarea></label></fieldset>';}).join('');}q('#unitPriceAdjustments').addEventListener('change',e=>{if(!e.target.dataset.unitAdjust)return;const f=e.target.closest('fieldset'),key=f.dataset.unitBudget;let settings={};try{settings=JSON.parse(q('#unitAdjustmentsJSON').value||'{}')}catch{}settings[key]=Object.fromEntries([...f.querySelectorAll('[data-unit-adjust]')].map(el=>[el.dataset.unitAdjust,el.value]));q('#unitAdjustmentsJSON').value=JSON.stringify(settings);if(settings[key].method==='budget')q('#estQualityMode').value='etat';q('#unitAdjustmentsJSON').dispatchEvent(new Event('input',{bubbles:true}));});document.addEventListener('estimia:case-ready',render);window.estimiaRenderUnitBudgets=render;q('#analyse').addEventListener('click',()=>setTimeout(()=>Promise.resolve(window.estimiaFicheReady).then(render),0));render();})();
@@ -2081,6 +2386,9 @@ window.estimiaRenderMarketEvidence=()=>{let host=q('#marketEvidence');if(!host){
 /* V14.10 — contrôle final interne, sans cases obligatoires supplémentaires. */
 (()=>{'use strict';const q=s=>document.querySelector(s),v=id=>q('#'+id)?.value||'';
 window.estimiaPreflight=()=>{const blocking=[...(window.estimiaSurfaceIssues?.()||[])],warnings=[];const other=Number(v('estOtherAdjustment'));if(other&&!v('estQualityReason').trim())blocking.push('Justifiez la plus-value ou moins-value.');if(v('validatedPrice')&&!v('validatedReason').trim())blocking.push('Justifiez le montant retenu.');if(q('#estimationResults')?.dataset.calculationPending==='true')blocking.push('Actualisez le calcul après les modifications.');
+// V14.24 (C02) : un avis manuel périmé n'est jamais exportable/remettable
+// (le brouillon reste sauvegardable, la remise est interdite).
+if(q('#estimationResults')?.dataset.manualStale==='true')blocking.push('Avis de valeur manuel périmé : revalidez-le explicitement avec une nouvelle justification avant toute remise ou export.');
 if(!q('#estimationResults .estimationValueAmount'))warnings.push('Estimation absente : le document sera une fiche sans montant calculé.');
 for(const row of window.estimiaValidationStatus?.()||[])for(const label of row.missing)if(!/calculer le montant|actualiser le calcul|Surfaces →/.test(label))warnings.push(label);
 for(const u of window.estimiaSurfaceControlExport?.()||[])if(u.rows.length&&u.declared>0&&Math.abs(u.rows.reduce((a,r)=>a+r.val,0)-u.declared)/u.declared>.1)warnings.push(u.label+' : écart supérieur à 10 % entre surface annoncée et pièces détaillées ; expliquer le choix retenu.');

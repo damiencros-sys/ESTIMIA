@@ -40,8 +40,43 @@ document.addEventListener('estimia:dictations-restored',()=>{restoreDictations()
 function normalizeElectricalPhrase(text){
  return String(text||'').replace(/\bremise\s+(?:[ée]normes?|en\s+normes?)\s+[ée]lectriques?\b/gi,'remise aux normes électriques');
 }
+// V14.20 — lexique immobilier (static/lexique_immobilier.json), tolérant aux
+// pannes : absent, illisible ou invalide, la dictée fonctionne comme avant.
+// Corrections sûres uniquement ; aucun nom propre n'est corrigé en silence.
+let estimiaLexique=null;
+function applyLexiqueCorrections(text,lexique){
+  let x=String(text||'');
+  if(!lexique||typeof lexique!=='object')return x;
+  const apply=(list,contextual)=>{
+    if(!Array.isArray(list))return;
+    for(const c of list){
+      if(!c||typeof c.motif!=='string'||typeof c.remplacement!=='string')continue;
+      let rx;try{rx=new RegExp(c.motif,'gi');}catch{continue;}
+      if(!contextual||!c.contexte||c.contexte==='toujours'){x=x.replace(rx,c.remplacement);continue;}
+      let ctx;try{ctx=new RegExp(c.contexte,'i');}catch{continue;}
+      const fenetre=Number(c.fenetre)>0?Number(c.fenetre):60;
+      x=x.replace(rx,function(match){
+        const whole=arguments[arguments.length-1],offset=arguments[arguments.length-2];
+        const around=whole.slice(Math.max(0,offset-fenetre),offset+match.length+fenetre);
+        return ctx.test(around)?match.replace(new RegExp(c.motif,'i'),c.remplacement):match;
+      });
+    }
+  };
+  apply(lexique.corrections_sures,false);
+  apply(lexique.corrections_contextuelles,true);
+  return x;
+}
+function loadEstimiaLexique(){
+  try{
+    fetch('/static/lexique_immobilier.json?v=14.23')
+      .then(r=>r.ok?r.json():null)
+      .then(j=>{if(j&&typeof j==='object')estimiaLexique=j;})
+      .catch(()=>{estimiaLexique=null;});
+  }catch{estimiaLexique=null;}
+}
+loadEstimiaLexique();
 function cleanDictation(text){
-  let x=normalizeElectricalPhrase(text).trim();
+  let x=applyLexiqueCorrections(normalizeElectricalPhrase(text),estimiaLexique).trim();
   x=x.replace(/\b(?:euh+|heu+|hum+|hmm+)\b[,.…]*/gi,' ');
   x=x.replace(/\s+/g,' ').trim();
   x=x.replace(/\b([\p{L}\d'-]{2,})\s+\1\b/giu,'$1');
@@ -147,6 +182,18 @@ function beginDictation(){
  liveFinal='';liveInterim='';liveBefore=$('#notes').value;
  recognition=new SpeechRecognition();
  recognition.lang='fr-FR';recognition.continuous=true;recognition.interimResults=true;
+ // V14.20 : boosting du vocabulaire immobilier si le navigateur le permet
+ // (SpeechRecognitionPhrase, Chrome récent). Détection de fonctionnalité et
+ // repli silencieux : sans l'API ou sans lexique, dictée inchangée.
+ try{
+   const Phrase=window.SpeechRecognitionPhrase;
+   const boost=estimiaLexique&&Array.isArray(estimiaLexique.phrases_boost)?estimiaLexique.phrases_boost:[];
+   if(Phrase&&boost.length&&'phrases' in recognition){
+     recognition.phrases=boost
+       .filter(p=>p&&typeof p.phrase==='string'&&p.phrase.trim())
+       .map(p=>new Phrase(p.phrase,Number(p.poids)>0?Number(p.poids):5));
+   }
+ }catch{/* boosting indisponible : dictée standard */}
  recognition.onstart=()=>{
    recognizing=true;recordStopping=false;recordingButtons('recording');
    setStatus('#recordStatus','🎙️ Dictée en cours… Parle normalement, puis termine et enregistre.');
@@ -279,15 +326,93 @@ function extractProfessional(raw){
   return p;
 }
 const WORDNUM = {
- 'un':1,'une':1,'deux':2,'trois':3,'quatre':4,'cinq':5,'six':6,'sept':7,'huit':8,'neuf':9,'dix':10,
+ 'zéro':0,'zero':0,'un':1,'une':1,'deux':2,'trois':3,'quatre':4,'cinq':5,'six':6,'sept':7,'huit':8,'neuf':9,'dix':10,
  'onze':11,'douze':12,'treize':13,'quatorze':14,'quinze':15,'seize':16,'vingt':20,'trente':30,'quarante':40,
  'cinquante':50,'soixante':60
 };
+// V14.20 : parseur de nombres français composés. L'ancien remplacement mot à
+// mot détruisait les valeurs (« trente-huit » -> « 30 8 » lu 30,8 ;
+// « quatre-vingt-dix-sept » -> « 4 20 10 7 »). Chaque séquence maximale de
+// mots-nombres est évaluée d'un bloc ; une séquence invalide est laissée
+// telle quelle plutôt que transformée en valeur fausse.
+// V14.23 (B06) : parseur strict, aligné mot pour mot avec
+// frenchSurfaceWordsToNumber de v13_visite.js. Séquence ambiguë ou
+// invalide (« vingt trente », « douze dix ») -> null, texte conservé,
+// aucune valeur inventée.
+function parseFrenchNumberWords(words){
+  const w=words.filter(x=>x!=='et');
+  if(!w.length||w.some(x=>WORDNUM[x]==null&&x!=='cent'&&x!=='cents'&&x!=='mille'&&x!=='vingts'))return null;
+  const unit=x=>WORDNUM[x]!=null&&WORDNUM[x]<10?WORDNUM[x]:null;
+  const under100=t=>{
+    if(!t.length)return 0;
+    if(t[0]==='quatre'&&(t[1]==='vingt'||t[1]==='vingts')){
+      const r=t.slice(2);
+      if(!r.length)return 80;
+      if(r[0]==='dix'){if(r.length===1)return 90;const u=unit(r[1]);return r.length===2&&u>=7?90+u:null;}
+      if(r.length===1&&WORDNUM[r[0]]>=11&&WORDNUM[r[0]]<=16)return 80+WORDNUM[r[0]];
+      const u=unit(r[0]);return r.length===1&&u>0?80+u:null;
+    }
+    if(t[0]==='soixante'){
+      const r=t.slice(1);
+      if(!r.length)return 60;
+      if(r[0]==='dix'){if(r.length===1)return 70;const u=unit(r[1]);return r.length===2&&u>=7?70+u:null;}
+      if(r.length===1&&WORDNUM[r[0]]>=11&&WORDNUM[r[0]]<=16)return 60+WORDNUM[r[0]];
+      const u=unit(r[0]);return r.length===1&&u>0?60+u:null;
+    }
+    if(WORDNUM[t[0]]>=20&&WORDNUM[t[0]]<=50){
+      if(t.length===1)return WORDNUM[t[0]];
+      const u=unit(t[1]);return t.length===2&&u>0?WORDNUM[t[0]]+u:null;
+    }
+    if(t[0]==='dix'){
+      if(t.length===1)return 10;
+      const u=unit(t[1]);return t.length===2&&u>=7?10+u:null;
+    }
+    if(t.length===1&&WORDNUM[t[0]]!=null)return WORDNUM[t[0]];
+    return null;
+  };
+  const under1000=t=>{
+    const ci=t.findIndex(x=>x==='cent'||x==='cents');
+    if(ci<0)return under100(t);
+    if(t.some((x,i)=>i>ci&&(x==='cent'||x==='cents')))return null;
+    const mult=ci===0?1:(ci===1&&unit(t[0])>=1?unit(t[0]):null);
+    if(mult==null)return null;
+    const rest=under100(t.slice(ci+1));
+    return rest==null?null:mult*100+rest;
+  };
+  const mi=w.indexOf('mille');
+  if(mi<0)return under1000(w);
+  if(w.some((x,i)=>i>mi&&x==='mille'))return null;
+  const before=mi===0?1:under1000(w.slice(0,mi));
+  const after=w.length>mi+1?under1000(w.slice(mi+1)):0;
+  if(before==null||before<=0||after==null)return null;
+  return before*1000+after;
+}
 function normalizeFrenchNumbers(text){
-  let out=' '+text.toLowerCase().replace(/[’']/g,"'")+' ';
-  Object.entries(WORDNUM).forEach(([w,n])=>{
-    out=out.replace(new RegExp(`\\b${w}\\b`,'g'),String(n));
+  let out=' '+String(text||'').toLowerCase().replace(/[’']/g,"'")+' ';
+  const word='(?:zéro|zero|un|une|deux|trois|quatre|cinq|six|sept|huit|neuf|dix|onze|douze|treize|quatorze|quinze|seize|vingt|vingts|trente|quarante|cinquante|soixante|cents?|mille)';
+  const seq=new RegExp(`\\b${word}(?:[ -]+(?:et[ -]+)?${word})*\\b`,'g');
+  // V14.23 (N09) : « douze virgule zéro cinq » = 12,05 (zéro initial conservé).
+  out=out.replace(new RegExp(`\\b(${word}(?:[ -]+(?:et[ -]+)?${word})*)\\s+virgule\\s+(${word}(?:[ -]+(?:et[ -]+)?${word})*)\\b`,'g'),(m,intWords,decWords)=>{
+    const intPart=parseFrenchNumberWords(intWords.split(/[ -]+/));if(intPart==null)return m;
+    const decTokens=decWords.split(/[ -]+/).filter(x=>x&&x!=='et');
+    const DIGITS={'zéro':'0','zero':'0','un':'1','une':'1','deux':'2','trois':'3','quatre':'4','cinq':'5','six':'6','sept':'7','huit':'8','neuf':'9'};
+    let dec=null;
+    if(decTokens.every(x=>DIGITS[x]!=null))dec=decTokens.map(x=>DIGITS[x]).join('');
+    else{const v=parseFrenchNumberWords(decTokens);if(v!=null)dec=String(v).padStart(2,'0');}
+    return dec==null?m:intPart+','+dec;
   });
+  out=out.replace(seq,match=>{
+    // « douze et onze » = deux surfaces distinctes, pas 23 : seul
+    // « soixante et onze / et un » après une dizaine forme un composé.
+    const parts=match.split(/\s+et\s+/);
+    if(parts.length>1&&!/^(?:soixante|vingt|trente|quarante|cinquante)$/.test(parts[0].split(/[ -]+/).at(-1))){
+      return parts.map(p=>{const v=parseFrenchNumberWords(p.split(/[ -]+/));return v==null?p:String(v)}).join(' et ');
+    }
+    const value=parseFrenchNumberWords(match.split(/[ -]+/));
+    return value==null?match:String(value);
+  });
+  // Séparateurs de milliers dictés : « 1 200 m² », « 1 450 euros ».
+  for(let i=0;i<3;i++)out=out.replace(/\b(\d{1,3})[\s\u00a0\u202f](\d{3})(?=\s*(?:m²|m2|mètres?\s*carrés?|euros?|€))/g,'$1$2');
   // "48 50 m²" => "48,50 m²" (common speech-recognition rendering of decimals)
   out=out.replace(/\b(\d{1,4})\s+(\d{1,2})\s*(m(?:2|²)|mètres?\s*carrés?)/g,'$1,$2 $3');
   return out.trim();

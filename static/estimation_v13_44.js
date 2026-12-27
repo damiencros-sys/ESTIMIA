@@ -10,7 +10,7 @@ function repairTransactionLinks(){document.querySelectorAll('#estimationResults 
 document.addEventListener('estimia:estimation-restored',repairTransactionLinks);
 const btn=q('#launchEstimation');if(!btn)return;
 
-const qualityIds=['#unitAdjustmentsJSON','#estCondition','#estPlannedWorks','#estQualityMode','#estQualityRate','#estWorkBudget','#estOtherAdjustment','#estQualityReason','#notes','#correction'];
+const qualityIds=['#unitAdjustmentsJSON','#estCondition','#estPlannedWorks','#estValueWorks','#estQualityMode','#estQualityRate','#estWorkBudget','#estOtherAdjustment','#estQualityReason','#notes','#correction'];
 function qualityConfig(){
  let mode=q('#estQualityMode')?.value||'etat',budgetText=q('#estWorkBudget')?.value||'';
  const notes=String(q('#notes')?.value||'')+' '+String(q('#correction')?.value||'');
@@ -59,16 +59,126 @@ function adjustQuality(d,c){
  if(rounding)components.push(['Arrondi de la valeur centrale',rounding]);
  return {...d,qualityComponents:components,...(changed?values:{}),avertissement:(d.avertissement||'')+' '+note,qualityNote:note,qualityChanged:changed};
 }
-let estimateTask=null,qualityTimer=null,pendingQuality=false;
+let estimateTask=null,estimateTaskEpoch=-1,qualityTimer=null,qualityTimerEpoch=null,pendingQualityEpoch=null;
+// V14.27 (F01/F02) : calculs programmés en file derrière celui d'un autre
+// dossier, comptés par jeton de dossier ; ils comptent comme calcul du
+// dossier courant pour l'état du bouton et le blocage des validations.
+const queuedEstimateEpochs=new Map();
+// V14.27 (F01) : l'état du bouton de calcul ne dépend que des calculs du
+// dossier courant (en cours ou programmé) ; un calcul d'un autre dossier
+// ne le désactive jamais, et il est recalculé à chaque ouverture de
+// dossier et à chaque fin de calcul.
+function refreshEstimateButton(){btn.disabled=(!!estimateTask&&estimateTaskEpoch===dvfCaseEpoch)||queuedEstimateEpochs.has(dvfCaseEpoch);}
+// V14.27 (F02) : un calcul du dossier courant programmé, en attente
+// (pendingQuality/minuteur qualité) ou en cours interdit toute validation
+// de montant, avis manuel comme modification justifiée.
+function currentCalculationBusy(){const result=q('#estimationResults');const persistedStale=result?.dataset.calculationPending==='true'&&result.dataset.manualEstimate!=='true'&&!!result.querySelector('.estimationValueAmount');return persistedStale||(!!estimateTask&&estimateTaskEpoch===dvfCaseEpoch)||pendingQualityEpoch===dvfCaseEpoch||qualityTimerEpoch===dvfCaseEpoch||queuedEstimateEpochs.has(dvfCaseEpoch);}
+// V14.25 (D01) : jeton d'identité de dossier — incrémenté à chaque
+// ouverture de dossier ; toute réponse DVF reçue avec un jeton périmé
+// est ignorée sans toucher au dossier ouvert entre-temps.
+let dvfCaseEpoch=0;
+// V14.26 (E03) : à l'ouverture d'un autre dossier, tout ajustement qualité
+// en attente et tout minuteur du dossier précédent sont abandonnés : ils ne
+// doivent jamais être consommés dans le dossier nouvellement ouvert.
+document.addEventListener('estimia:case-ready',()=>{dvfCaseEpoch++;pendingQualityEpoch=null;clearTimeout(qualityTimer);qualityTimerEpoch=null;refreshEstimateButton();reconcileRestoredEstimate();});
+// V14.28 (G01) : réconcilier à la restauration un brouillon sauvegardé
+// « à actualiser » (ajustement modifié, recalcul non terminé). L'ordre de
+// restauration (estimation-restored puis case-ready) annulait le minuteur
+// programmé avant l'incrément du jeton : le recalcul ne reprenait jamais,
+// mais l'indicateur persisté subsistait et la validation l'oubliait.
+// Ici, après l'incrément : avis manuel ou refus DVF sans montant
+// statistique = indicateur levé, avis de secours préservé et validable ;
+// résultat statistique périmé = recalcul repris automatiquement, et
+// currentCalculationBusy() refuse toute validation jusqu'à sa fin.
+function reconcileRestoredEstimate(){
+ const result=q('#estimationResults');
+ if(!result||result.dataset.calculationPending!=='true')return;
+ if(result.dataset.manualEstimate==='true'||!result.querySelector('.estimationValueAmount')){result.dataset.calculationPending='false';return;}
+ q('#estimationStatus').textContent='Brouillon rouvert avec un calcul à actualiser : recalcul repris automatiquement, validation possible après son résultat.';
+ scheduleQuality();
+}
+// V14.24 (C03/C04) : aucune restauration HTML globale entre dossiers.
+// Invalider une proposition = retirer seulement son bloc du dossier
+// courant ; l'avis manuel affiché n'est jamais remplacé par un autre.
+function invalidateDvfProposal(message){
+ const result=q('#estimationResults');if(!result?.dataset.dvfProposal)return false;
+ delete result.dataset.dvfProposal;result.querySelector('.dvfProposal')?.remove();
+ if(message)q('#estimationStatus').textContent=message;
+ return true;
+}
+// V14.23 (B08) : après passage manuel, aucune ancienne référence DVF
+// (marketEvidence) ne reste affichée ni exportée.
+function clearMarketEvidence(){try{window.estimiaRenderMarketEvidence?.();}catch{}const host=q('#marketEvidence');if(host&&q('#estimationResults')?.dataset.manualEstimate==='true')host.innerHTML='';}
+// V14.23 (B07) : rendu statistique factorisé, utilisé soit directement,
+// soit après choix explicite de Damien d'accepter une proposition DVF
+// arrivée après un avis manuel (jamais d'écrasement automatique).
+function applyStatisticalResult(d,quality,units,rawDvf,rawBase){
+ const status=q('#estimationStatus'),result=q('#estimationResults');
+ // V14.24 (C01) : dataset.dvfBase ne contient que la réponse DVF brute
+ // avant ajustement qualité (y compris unitBases multi-logements) ;
+ // tout recalcul repart de cette base, jamais du résultat ajusté.
+ result.dataset.dvfBase=JSON.stringify(rawBase||d);result.dataset.dvfInputKey=geometryKey();
+ q('#qualityAdjustmentStatus').textContent=d.qualityNote;
+ delete result.dataset.manualEstimate;delete result.dataset.dvfRefusal;delete result.dataset.dvfProposal;delete result.dataset.manualStale;delete result.dataset.manualInvalidated;
+ result.dataset.unitValuation=String(units.length>1);result.dataset.dvfMedian=String(d.prix_m2_median||'');result.dataset.dvfCount=String(d.nombre||'');result.dataset.periodStart=d.periode_debut||'';result.dataset.periodEnd=d.periode_fin||'';result.dataset.originalEstimate=JSON.stringify({centrale:d.centrale,basse:d.basse,haute:d.haute,qualityComponents:d.qualityComponents||[]});result.dataset.adjusted='false';result.dataset.rawDvfEstimate=JSON.stringify(rawDvf);
+ if(q('#validatedPrice'))q('#validatedPrice').value='';if(q('#validatedReason'))q('#validatedReason').value='';if(q('#retainedEstimateText'))q('#retainedEstimateText').textContent='';
+ status.textContent=units.length>1?`${units.length} logements calculés séparément — ${d.nombre} références affichées dédoublonnées. Valeur indicative de l’ensemble.`:`${d.nombre} ventes filtrées — base statistique DVF et corrections détaillées ci-dessous.`;
+ if(d.qualityChanged)status.textContent+=' État / travaux pris en compte : voir le calcul détaillé.';
+ const table=d.comparables.map(c=>`<tr><td>${esc(c.date)}</td><td>${esc(c.surface)} m²</td><td>${fmt(c.prix)}</td><td>${fmt(c.prix_m2)}/m²</td></tr>`).join('');
+ result.innerHTML=`<div class="estimationValueMain"><div class="estimationValueLabel">${d.qualityChanged?"Estimation indicative en l’état — hypothèse à vérifier":"Estimation du bien — valeur centrale"}</div><div class="estimationValueAmount">${fmt(d.centrale)}</div><div class="small">Valeur indicative après prise en compte de l’état et des ajustements déclarés</div></div><div class="estimationRange"><div><strong>Fourchette basse</strong><div class="estimationRangeAmount">${fmt(d.basse)}</div></div><div><strong>Fourchette haute</strong><div class="estimationRangeAmount">${fmt(d.haute)}</div></div></div><p class="estimationExplanation">Marge conventionnelle ±15 %, convention interne sans fondement statistique, indépendante de la dispersion des ventes ; ce n’est pas un intervalle de confiance. ${esc(d.avertissement)}</p><details><summary>Voir les ventes retenues</summary><div style="overflow:auto"><table><thead><tr><th>Date</th><th>Surface</th><th>Prix</th><th>Prix/m²</th></tr></thead><tbody>${table}</tbody></table></div></details><p><a href="${esc(window.estimiaTransactionSourceUrl(d.source))}" target="_blank" rel="noopener">Source des transactions</a></p>`;
+ result.dataset.calculationPending='false';window.estimiaRecordPrice?.('calcul');window.estimiaRenderMarketEvidence?.();
+}
+// V14.23 (B07) : choix explicite face à une proposition DVF post-manuel.
+window.estimiaDvfProposalChoice=choice=>{
+ const result=q('#estimationResults'),status=q('#estimationStatus');
+ let proposal=null;try{proposal=JSON.parse(result.dataset.dvfProposal||'null')}catch{}
+ if(!proposal)return false;
+ if(choice==='accept'){
+  // V14.24 (C03) : l'acceptation exige que la proposition corresponde
+  // encore aux données actuelles du bien et des ajustements.
+  if(proposal.inputKey&&proposal.inputKey!==proposalKey()){invalidateDvfProposal('Proposition DVF périmée : le bien ou les ajustements ont changé depuis son calcul. Relancez le calcul DVF.');return false;}
+  applyStatisticalResult(proposal.d,proposal.quality,proposal.units,proposal.rawDvf,proposal.rawBase);
+  status.textContent='Proposition DVF acceptée par le conseiller : le parcours statistique remplace l’avis manuel. Validez le montant retenu avec justification.';
+  renderMarketIndicators();displayAnnonces();
+  return true;
+ }
+ invalidateDvfProposal();
+ result.dataset.calculationPending='false';
+ status.textContent='Avis de valeur manuel conservé : la proposition DVF de '+fmt(proposal.d.centrale)+' n’a pas été retenue.';
+ clearMarketEvidence();renderMarketIndicators();
+ return true;
+};
 window.estimiaQualityComponentsForExport=()=>{try{const box=q('#estimationResults'),base=JSON.parse(box.dataset.dvfBase||'null'),saved=JSON.parse(box.dataset.originalEstimate||'{}');if(!base||box.dataset.adjusted==='true')return [];const value=adjustQuality(base,qualityConfig());return value.centrale===saved.centrale?value.qualityComponents:[];}catch{return [];}};
 const geometryKey=()=>JSON.stringify(['#cadCommune','#address','#type','#surfaceHab','#propertyUnitsJSON'].map(id=>q(id)?.value||''));
+const proposalKey=()=>JSON.stringify([geometryKey(),...qualityIds.map(id=>q(id)?.value||'')]);
 function calculateEstimate(options={}){
- if(estimateTask){if(options.reuseBase)pendingQuality=true;return estimateTask;}
- estimateTask=performEstimate(options.reuseBase===true).finally(()=>{estimateTask=null;if(pendingQuality){pendingQuality=false;scheduleQuality();}});return estimateTask;
+ const taskEpoch=dvfCaseEpoch;
+ if(estimateTask){
+  // V14.26 (E03) : une tâche d'un autre dossier ne bloque ni ne sert le
+  // dossier courant ; le calcul demandé ici part après son règlement,
+  // seulement si ce dossier est toujours ouvert.
+  if(estimateTaskEpoch!==taskEpoch){queuedEstimateEpochs.set(taskEpoch,(queuedEstimateEpochs.get(taskEpoch)||0)+1);refreshEstimateButton();const runQueued=()=>{const left=(queuedEstimateEpochs.get(taskEpoch)||1)-1;if(left>0)queuedEstimateEpochs.set(taskEpoch,left);else queuedEstimateEpochs.delete(taskEpoch);refreshEstimateButton();return taskEpoch===dvfCaseEpoch?calculateEstimate(options):false;};return estimateTask.then(runQueued,runQueued);}
+  if(options.reuseBase)pendingQualityEpoch=taskEpoch;return estimateTask;
+ }
+ const task=performEstimate(options.reuseBase===true).finally(()=>{
+  if(estimateTask===task){estimateTask=null;estimateTaskEpoch=-1;}
+  // V14.26 (E03) : le pendingQuality n'est consommé que si le dossier
+  // courant est toujours celui qui l'a produit ; sinon il est abandonné
+  // sans toucher au dossier ouvert entre-temps.
+  const pending=pendingQualityEpoch;pendingQualityEpoch=null;
+  if(pending!==null&&pending===taskEpoch&&pending===dvfCaseEpoch)scheduleQuality();
+  refreshEstimateButton(); // F01 : l'état reflète le dossier courant
+ });
+ estimateTask=task;estimateTaskEpoch=taskEpoch;return estimateTask;
 }
 btn.addEventListener('click',calculateEstimate);
 async function performEstimate(reuseBase=false){
+ const startedEpoch=dvfCaseEpoch, staleCase=()=>startedEpoch!==dvfCaseEpoch;
+ // V14.24 (C03) : toute nouvelle recherche DVF invalide l'ancienne
+ // proposition, qu'elle aboutisse, refuse ou échoue.
+ if(!reuseBase)invalidateDvfProposal();
  if(window.estimiaFicheReady)await window.estimiaFicheReady;
+ if(staleCase())return false; // D01 : dossier changé pendant l'attente
  if(window.estimiaRequireSurfaces&&!window.estimiaRequireSurfaces())return false;
  let quality;try{quality=qualityConfig()}catch(e){q('#estimationResults').dataset.calculationPending='true';q('#estimationStatus').textContent=e.message+' Le dernier résultat reste affiché comme référence ; corrigez la saisie pour actualiser.';return false;}
  const inputKey=()=>JSON.stringify(['#cadCommune','#address','#type','#surfaceHab','#propertyUnitsJSON',...qualityIds].map(id=>q(id)?.value||''));
@@ -79,8 +189,21 @@ async function performEstimate(reuseBase=false){
  const type_bien=(/appartement|studio/.test(typ))?'appartement':typ.includes('maison')||typ.includes('villa')?'maison':'';
  const surface=Number(q('#surfaceHab')?.value||0);
  const status=q('#estimationStatus'),result=q('#estimationResults');let cached=null;try{if(reuseBase&&result.dataset.dvfInputKey===geometryKey())cached=JSON.parse(result.dataset.dvfBase||'null')}catch{}
- if(!reuseBase)result.replaceChildren();result.dataset.dvfMedian='';result.dataset.dvfCount='';if(q('#validatedPrice'))q('#validatedPrice').value='';
- if(!type_bien&&typ){status.textContent='Le calcul automatique DVF actuel couvre les maisons, appartements et studios. Ce type de bien ('+typ+') nécessite une analyse spécifique ; aucune estimation de logement n’est appliquée. Le dossier reste modifiable et enregistrable.';return false;}
+ if(!reuseBase&&result.dataset.manualEstimate!=='true')result.replaceChildren();result.dataset.dvfMedian='';result.dataset.dvfCount='';if(q('#validatedPrice')&&result.dataset.manualEstimate!=='true')q('#validatedPrice').value='';
+ // V14.23 (B04) : immeuble mixte — le local commercial n'est jamais
+ // estimé comme un appartement ; aucun total automatique trompeur.
+ let earlyUnits=[];try{earlyUnits=JSON.parse(q('#propertyUnitsJSON')?.value||'[]')}catch{}
+ const commercialUnits=earlyUnits.filter(u=>u.type&&!['appartement','maison'].includes(u.type));
+ if(commercialUnits.length){
+  const residentialSurface=earlyUnits.filter(u=>['appartement','maison'].includes(u.type)).reduce((v,u)=>v+Number(u.surface||0),0);
+  const commercialSurface=commercialUnits.reduce((v,u)=>v+Number(u.surface||0),0);
+  result.dataset.dvfRefusal='Immeuble mixte : surface résidentielle '+residentialSurface+' m² et surface commerciale '+commercialSurface+' m² séparées (total '+(residentialSurface+commercialSurface)+' m²). Le calcul automatique DVF logement ne s’applique pas au local commercial ; aucun total automatique n’est produit.';
+  delete result.dataset.dvfBase;delete result.dataset.originalEstimate;result.dataset.dvfMedian='';result.dataset.dvfCount='';
+  if(result.dataset.manualEstimate==='true'){result.dataset.calculationPending='false';status.textContent=result.dataset.dvfRefusal+' Avis de valeur manuel conservé : '+fmt(Number(q('#validatedPrice')?.value||0))+'.';}
+  else{result.replaceChildren();result.dataset.calculationPending='false';status.textContent=result.dataset.dvfRefusal+' Saisissez un avis de valeur manuel justifié après analyse séparée du résidentiel et du commercial.';}
+  clearMarketEvidence();return false;
+ }
+ if(!type_bien&&typ){result.dataset.dvfRefusal='Calcul automatique DVF non couvert pour ce type de bien ('+typ+') : analyse spécifique nécessaire, aucune estimation de logement appliquée.';status.textContent='Le calcul automatique DVF actuel couvre les maisons, appartements et studios. Ce type de bien ('+typ+') nécessite une analyse spécifique ; aucune estimation de logement n’est appliquée. Le dossier reste modifiable et enregistrable.';clearMarketEvidence();return false;}
  if(!type_bien||!Number.isFinite(surface)||surface<=0){status.textContent=!surface&&q('#surfaceHab')?.dataset.needsReview==='true'?'Une surface de pièce est à vérifier : corrigez la ligne signalée dans Surfaces calculées, ou renseignez une surface habitable globale confirmée, puis relancez le calcul. Aucun total partiel n’est utilisé.':'Renseignez le type maison/appartement et une surface habitable positive dans la fiche.';return false;}
  let code=(q('#cadCommune')?.dataset.insee||'').trim();
  if(!/^\d{5}$/.test(code))code=commune;
@@ -116,23 +239,35 @@ async function performEstimate(reuseBase=false){
     source:values[0].value.source,periode_debut:values.map(x=>x.value.periode_debut).sort()[0],periode_fin:values.map(x=>x.value.periode_fin).sort().at(-1),
     avertissement:'Ensemble de '+units.length+' logements : somme des estimations DVF calculées séparément selon leur surface. '+values.map(x=>x.unit.label+' ('+x.unit.surface.toLocaleString('fr-FR')+' m²) : '+fmt(x.value.centrale)).join(' ; ')+'. Base avant correction d’état ; une vente en bloc peut différer de la somme des lots.'};
   }else d=await fetchOne(surface,type_bien);
-  if(geometryKey()===startedGeometry&&d.status==='indicatif'){result.dataset.dvfBase=JSON.stringify(d);result.dataset.dvfInputKey=startedGeometry;}
+  if(staleCase())return false; // D01 : réponse tardive d'un autre dossier, ignorée
+  if(geometryKey()===startedGeometry&&d.status==='indicatif'&&result.dataset.manualEstimate!=='true'){result.dataset.dvfBase=JSON.stringify(d);result.dataset.dvfInputKey=startedGeometry;}
   if(inputKey()!==startedWith){status.textContent='La fiche a changé pendant la recherche. Relancez le calcul sur les informations corrigées.';return false;}
   if(d.status!=='indicatif'){
-   status.textContent=(d.message||'Données insuffisantes')+(d.diagnostic?' (Diagnostic : '+d.diagnostic+')':'');return false;
+   // V14.22 : motif conservé pour l'avis de valeur manuel ; aucun montant inventé.
+   result.dataset.dvfRefusal=(d.message||'Données DVF insuffisantes')+(d.diagnostic?' (Diagnostic : '+d.diagnostic+')':'');
+   delete result.dataset.dvfBase;delete result.dataset.originalEstimate;result.dataset.dvfMedian='';result.dataset.dvfCount='';
+   if(result.dataset.manualEstimate==='true'){result.dataset.calculationPending='false';status.textContent=result.dataset.dvfRefusal+' Avis de valeur manuel conservé : '+fmt(Number(q('#validatedPrice')?.value||0))+'.';}
+   else{result.replaceChildren();result.dataset.calculationPending='false';status.textContent=result.dataset.dvfRefusal+' Vous pouvez saisir ci-dessous un avis de valeur manuel justifié, après examen des comparables.';}
+   clearMarketEvidence();return false;
   }
-  result.dataset.dvfBase=JSON.stringify(d);result.dataset.dvfInputKey=geometryKey();
-  const rawDvf={centrale:d.centrale,basse:d.basse,haute:d.haute};d=adjustQuality(d,quality);d.basse=Math.round(d.centrale*.85/1000)*1000;d.haute=Math.round(d.centrale*1.15/1000)*1000;result.dataset.rawDvfEstimate=JSON.stringify(rawDvf);
-  q('#qualityAdjustmentStatus').textContent=d.qualityNote;
-  result.dataset.unitValuation=String(units.length>1);result.dataset.dvfMedian=String(d.prix_m2_median||'');result.dataset.dvfCount=String(d.nombre||'');result.dataset.periodStart=d.periode_debut||'';result.dataset.periodEnd=d.periode_fin||'';result.dataset.originalEstimate=JSON.stringify({centrale:d.centrale,basse:d.basse,haute:d.haute,qualityComponents:d.qualityComponents||[]});result.dataset.adjusted='false';
-  if(q('#validatedPrice'))q('#validatedPrice').value='';if(q('#validatedReason'))q('#validatedReason').value='';if(q('#retainedEstimateText'))q('#retainedEstimateText').textContent='';
-  status.textContent=units.length>1?`${units.length} logements calculés séparément — ${d.nombre} références affichées dédoublonnées. Valeur indicative de l’ensemble.`:`${d.nombre} ventes filtrées — base statistique DVF et corrections détaillées ci-dessous.`;
-  if(d.qualityChanged)status.textContent+=' État / travaux pris en compte : voir le calcul détaillé.';
-  const table=d.comparables.map(c=>`<tr><td>${esc(c.date)}</td><td>${esc(c.surface)} m²</td><td>${fmt(c.prix)}</td><td>${fmt(c.prix_m2)}/m²</td></tr>`).join('');
-  result.innerHTML=`<div class="estimationValueMain"><div class="estimationValueLabel">${d.qualityChanged?"Estimation indicative en l’état — hypothèse à vérifier":"Estimation du bien — valeur centrale"}</div><div class="estimationValueAmount">${fmt(d.centrale)}</div><div class="small">Valeur indicative après prise en compte de l’état et des ajustements déclarés</div></div><div class="estimationRange"><div><strong>Fourchette basse</strong><div class="estimationRangeAmount">${fmt(d.basse)}</div></div><div><strong>Fourchette haute</strong><div class="estimationRangeAmount">${fmt(d.haute)}</div></div></div><p class="estimationExplanation">Marge conventionnelle ±15 %, indépendante de la dispersion des ventes ; ce n’est pas un intervalle de confiance. ${esc(d.avertissement)}</p><details><summary>Voir les ventes retenues</summary><div style="overflow:auto"><table><thead><tr><th>Date</th><th>Surface</th><th>Prix</th><th>Prix/m²</th></tr></thead><tbody>${table}</tbody></table></div></details><p><a href="${esc(window.estimiaTransactionSourceUrl(d.source))}" target="_blank" rel="noopener">Source des transactions</a></p>`;
-  result.dataset.calculationPending='false';window.estimiaRecordPrice?.('calcul');window.estimiaRenderMarketEvidence?.();return true;
- }catch(e){result.dataset.calculationPending='true';if(reuseBase&&result.querySelector('.estimationValueLabel'))result.querySelector('.estimationValueLabel').textContent='Dernier résultat conservé — ajustements à corriger';status.textContent=e.name==='AbortError'?'La recherche DVF dépasse le délai prévu. Réessayez ou utilisez l’import DVF manuel. Aucun prix n’est inventé.':'Impossible de consulter les transactions : '+e.message+'. Aucun montant calculé.';return false;}
- finally{clearTimeout(timer);btn.disabled=false;}
+  const rawDvf={centrale:d.centrale,basse:d.basse,haute:d.haute},rawBase=JSON.parse(JSON.stringify(d));d=adjustQuality(d,quality);d.basse=Math.round(d.centrale*.85/1000)*1000;d.haute=Math.round(d.centrale*1.15/1000)*1000;
+  // V14.23 (B07) : un DVF réussi après avis manuel devient une proposition
+  // au choix de Damien ; l'avis manuel et son montant validé sont conservés
+  // tant qu'il n'a pas explicitement accepté la proposition.
+  if(result.dataset.manualEstimate==='true'){
+   result.dataset.dvfProposal=JSON.stringify({d,quality,units,rawDvf,rawBase,inputKey:proposalKey()});
+   result.dataset.dvfMedian='';result.dataset.dvfCount='';result.dataset.calculationPending='false';
+   delete result.dataset.dvfBase;delete result.dataset.originalEstimate;
+   result.innerHTML=result.innerHTML+`<div class="dvfProposal"><p><strong>Proposition DVF disponible : ${fmt(d.centrale)}</strong> (fourchette conventionnelle ${fmt(d.basse)} – ${fmt(d.haute)}, convention interne sans fondement statistique). Votre avis de valeur manuel de ${fmt(Number(q('#validatedPrice')?.value||0))} est conservé tant que vous n’acceptez pas cette proposition.</p><button type="button" id="acceptDvfProposal">Accepter la proposition DVF</button> <button type="button" id="keepManualEstimate">Conserver l’avis manuel</button></div>`;
+   q('#acceptDvfProposal')?.addEventListener('click',()=>window.estimiaDvfProposalChoice('accept'));
+   q('#keepManualEstimate')?.addEventListener('click',()=>window.estimiaDvfProposalChoice('keep'));
+   status.textContent='Le calcul DVF aboutit désormais ('+fmt(d.centrale)+'), mais votre avis de valeur manuel est conservé. Choisissez explicitement : accepter la proposition DVF ou conserver l’avis manuel.';
+   clearMarketEvidence();return true;
+  }
+  applyStatisticalResult(d,quality,units,rawDvf,rawBase);return true;
+ }catch(e){if(staleCase())return false; // D01 : échec tardif d'un autre dossier, ignoré
+  result.dataset.dvfRefusal=e.name==='AbortError'?'Recherche DVF interrompue : délai dépassé, aucun prix inventé.':'Transactions DVF indisponibles : '+e.message+'. Aucun montant calculé.';result.dataset.calculationPending=result.dataset.manualEstimate==='true'?'false':'true';if(reuseBase&&result.querySelector('.estimationValueLabel'))result.querySelector('.estimationValueLabel').textContent='Dernier résultat conservé — ajustements à corriger';status.textContent=e.name==='AbortError'?'La recherche DVF dépasse le délai prévu. Réessayez ou utilisez l’import DVF manuel. Aucun prix n’est inventé.':'Impossible de consulter les transactions : '+e.message+'. Aucun montant calculé.';return false;}
+ finally{clearTimeout(timer);refreshEstimateButton();} // F01 : état selon le dossier courant uniquement
 }
 
 
@@ -222,7 +357,7 @@ function renderMarketIndicators(){
  const metricRows=[
  ['Prix médian des ventes DVF',result?.dataset.unitValuation==='true'?'Calcul distinct par logement — voir le détail de l’estimation':dvf?fmt(dvf)+'/m² — '+count+' ventes'+(period?' — du '+period:''):'Données insuffisantes'],
  ['Prix médian des annonces comparables',m.median?fmt(m.median)+'/m² — '+m.count+' annonces':'Échantillon insuffisant : '+m.count+' annonce(s), minimum 3'],
- ['Prix au m² de l’estimation statistique après ajustements',Number(result?.dataset.originalEstimate?JSON.parse(result.dataset.originalEstimate).centrale:central)>0&&surface>0?fmt(Number(result?.dataset.originalEstimate?JSON.parse(result.dataset.originalEstimate).centrale:central)/surface)+'/m²':'Estimation à calculer'],
+ ['Prix au m² de l’estimation statistique après ajustements',result?.dataset.manualEstimate==='true'?'Sans objet — avis de valeur manuel, aucune estimation statistique DVF':Number(result?.dataset.originalEstimate?JSON.parse(result.dataset.originalEstimate).centrale:central)>0&&surface>0?fmt(Number(result?.dataset.originalEstimate?JSON.parse(result.dataset.originalEstimate).centrale:central)/surface)+'/m²':'Estimation à calculer'],
  ['Prix au m² du montant retenu',retained>0&&surface>0?fmt(retained/surface)+'/m²':'Montant à définir'],
  ['Périmètre des annonces',commune+' — même type — surfaces de '+Math.round(m.minSurface)+' à '+Math.round(m.maxSurface)+' m² (±25 %)'],
  ...m.sample.map((a,i)=>['Référence annonces '+(i+1),(a.titre||a.site||'Annonce')+' — '+a.surface+' m² — '+fmt(a.prix)+' — '+fmt(Number(a.prix)/Number(a.surface))+'/m² — '+a.url]),
@@ -243,19 +378,101 @@ function renderMarketIndicators(){
 }
 q('#validateRetainedEstimate')?.addEventListener('click',()=>{
  const status=q('#retainedEstimateText'),price=Number(q('#estRetainedPrice')?.value||0),reason=(q('#estAdjustmentReason')?.value||'').trim();
- if(!q('#estimationResults .estimationValueAmount')){status.textContent='Calculez d’abord l’estimation statistique.';return;}
+ const result=q('#estimationResults'),round=n=>Math.round(n/1000)*1000;
  if(!(price>0&&price<=10000000)){status.textContent='Saisissez un montant positif valide.';return;}
  if(!reason){status.textContent='Indiquez la justification de votre décision avant de valider.';return;}
- const result=q('#estimationResults');
+ // V14.23 (B07) : pas de validation pendant une requête DVF en cours, ni
+ // tant qu'une proposition DVF post-manuel attend le choix de Damien.
+ if(currentCalculationBusy()){status.textContent='Calcul du dossier en cours, programmé, en attente ou à actualiser après réouverture : attendez son résultat avant de valider un montant, afin qu’il n’efface pas votre validation.';return;}
+ if(result.dataset.dvfProposal){status.textContent='Une proposition DVF attend votre choix : acceptez-la ou conservez l’avis manuel avant toute validation.';return;}
+ const hasStatistical=!!result.querySelector('.estimationValueAmount')&&result.dataset.manualEstimate!=='true';
+ if(!hasStatistical){
+  // V14.23 (B01) : l'avis manuel subit le même contrôle surfaces que le
+  // parcours statistique ; fiche vide ou surfaces en conflit = refus.
+  if(window.estimiaRequireSurfaces&&!window.estimiaRequireSurfaces()){status.textContent='Avis manuel bloqué : corrigez d’abord le conflit de surfaces signalé, comme pour le calcul statistique.';return;}
+  const type=(q('#type')?.value||'').trim(),surface=Number(q('#surfaceHab')?.value||0);
+  const notes=String(q('#notes')?.value||'')+' '+String(q('#correction')?.value||'');
+  const landLike=/terrain|garage|box|parking|local commercial|immeuble mixte/i.test(type);
+  // V14.26 (E01/E02, D03/D04) : surface foncière distincte et dernière
+  // valeur faisant foi. Seule une surface explicitement foncière compte
+  // (« terrain/parcelle de X m² » sans garage/annexe interposé, ou unités
+  // ares/hectares/centiares, chiffres ou toutes lettres) ; la présence du
+  // mot « terrain » ne suffit pas et la surface d'un garage ou d'une
+  // annexe n'est jamais la surface du terrain. Les mentions sont lues
+  // dans l'ordre (notes puis correction) : une correction à 0 m² ou en
+  // surface inconnue annule l'ancienne valeur, et inversement.
+  const landInfo=(()=>{
+   const text=notes.toLowerCase();
+   const wordNum=s=>{const units={un:1,une:1,deux:2,trois:3,quatre:4,cinq:5,six:6,sept:7,huit:8,neuf:9,dix:10,onze:11,douze:12,treize:13,quatorze:14,quinze:15,seize:16,vingt:20,trente:30,quarante:40,cinquante:50,soixante:60,cent:100,mille:1000};const parts=s.split(/[\s-]+/).filter(x=>x&&x!=='et');if(!parts.length||parts.some(x=>!(x in units)))return NaN;let total=0,current=0;for(const x of parts){const v=units[x];if(v===100)current=(current||1)*100;else if(v===1000){total+=(current||1)*1000;current=0;}else current+=v;}return total+current;};
+   const unitFactor=u=>/hectare|^ha$/.test(u)?10000:/^ares?$/.test(u)?100:1;
+   const events=[]; // {index,value} value<=0 : zéro ou inconnue, annule l'ancien
+   // Composantes ares/hectares/centiares/ha/ca adjacentes = une mention
+   // (« 1 ha 15 a 20 ca », « un hectare et quinze ares ») ; une mention
+   // séparée plus loin remplace la précédente.
+   let group=null;
+   for(const m of text.matchAll(/(\d[\d\s\u00a0\u202f]*(?:[.,]\d+)?|[a-zàâäéèêëîïôöùûüç]+(?:[\s-][a-zàâäéèêëîïôöùûüç]+){0,3}?)\s+(hectares?|ha|ares?|centiares?|ca|a)(?![0-9a-zà-ÿ²])/g)){
+    if(m[2]==='a'&&!/\d/.test(m[1]))continue; // « a » seul seulement en chiffres (1 ha 15 a)
+    const v=/\d/.test(m[1])?Number(m[1].replace(/[\s\u00a0\u202f]/g,'').replace(',','.')):(()=>{const toks=m[1].trim().split(/[\s-]+/);for(let n=Math.min(4,toks.length);n>=1;n--){const v=wordNum(toks.slice(-n).join(' '));if(Number.isFinite(v))return v;}return NaN;})();
+    if(!Number.isFinite(v)||v<0)continue;
+    const value=v*unitFactor(m[2]==='a'?'ares':m[2]),end=m.index+m[0].length;
+    if(group&&/^[\s,;]*(et\s+)?$/.test(text.slice(group.end,m.index))){group.value+=value;group.end=end;}
+    else{group={index:m.index,value,end};events.push(group);}
+   }
+   // Surface en m² seulement si explicitement rattachée au terrain, sans
+   // garage/annexe interposé (« Terrain avec garage de 20 m² » refusé).
+   const annexe='avec|garage|annexe|cave|box|parking|local|atelier|remise|abri|cabanon|maison|piscine|terrasse|dépendance|dependance';
+   const m2Patterns=[
+    new RegExp('(?:terrain|parcelle)(?:\\s+(?!'+annexe+'\\b)[a-zà-ÿ\'-]+){0,3}?\\s*(?:de\\s+|d[\'’]\\s*|[:=]\\s*)?(\\d[\\d\\s\\u00a0\\u202f]*(?:[.,]\\d+)?)\\s*(?:m²|m2)(?![0-9a-zà-ÿ²])','g'),
+    /surface\s+(?:du\s+terrain|de\s+la\s+parcelle|foncière)\s*(?:de\s+|[:=]\s*)?(\d[\d\s\u00a0\u202f]*(?:[.,]\d+)?)\s*(?:m²|m2)(?![0-9a-zà-ÿ²])/g];
+   for(const rx of m2Patterns)for(const m of text.matchAll(rx)){
+    const v=Number(m[1].replace(/[\s\u00a0\u202f]/g,'').replace(',','.'));
+    if(Number.isFinite(v)&&v>=0)events.push({index:m.index,value:v});
+   }
+   // Surface inconnue/non mesurée : mention annulante, à sa position.
+   for(const m of text.matchAll(/(?:terrain|parcelle)[^.;0-9]{0,50}?(?:inconnue?|non\s+mesur\w*|non\s+renseign\w*|à\s+mesurer)|surface\s+(?:du\s+terrain\s+|de\s+la\s+parcelle\s+|foncière\s+)?inconnue/g))
+    events.push({index:m.index,value:0});
+   events.sort((a,b)=>a.index-b.index);
+   const last=events.at(-1);
+   return {surface:last&&last.value>0?last.value:0,unknown:!!last&&!(last.value>0)};
+  })();
+  const landSurface=landInfo.surface,unknownLand=landInfo.unknown;
+  if(!type){status.textContent='Avis manuel refusé : fiche vide, renseignez d’abord le type de bien et ses surfaces.';return;}
+  if(q('#surfaceHab')?.dataset.needsReview==='true'){status.textContent='Avis manuel bloqué : une surface est à vérifier dans la fiche avant validation.';return;}
+  if(/terrain|parcelle/i.test(type)&&!(landSurface>0)){status.textContent='Avis manuel refusé : surface foncière positive et explicite exigée — le mot « terrain » ou la surface d’un garage/d’une annexe ne suffisent pas, et la dernière valeur mentionnée fait foi (0 m² ou surface inconnue = refus). Renseignez la surface du terrain (m², ares ou hectares) avant validation.';return;}
+  if(landLike&&unknownLand&&!(landSurface>0)){status.textContent='Avis manuel refusé : terrain de surface inconnue — la surface d’un garage ou d’une annexe ne vaut pas surface foncière. Renseignez une surface de terrain positive et explicite avant validation.';return;}
+  if(landLike&&!(surface>0)&&!(landSurface>0)){status.textContent='Avis manuel refusé : surface foncière absente, nulle ou inconnue. Renseignez une surface positive (m², ares ou hectares) avant validation.';return;}
+  if(!landLike&&!(surface>0)){status.textContent='Avis manuel refusé : aucune surface positive renseignée pour ce bien.';return;}
+  // L'avis manuel suppose un refus/indisponibilité DVF constaté, un type
+  // non couvert, ou la révision d'un avis manuel existant (B02 : après
+  // invalidation, relancer le calcul ou réexaminer avant revalidation).
+  if(result.dataset.manualEstimate!=='true'&&!result.dataset.dvfRefusal&&!landLike){status.textContent='Lancez d’abord le calcul DVF : l’avis de valeur manuel intervient si le DVF refuse, est indisponible, ou pour un type non couvert.';return;}
+ }
+ if(!hasStatistical){
+  // V14.22 — avis de valeur manuel : DVF refusé/indisponible ou non couvert.
+  // Aucune estimation statistique ni nombre de ventes retenues n'est inventé.
+  const refusal=result.dataset.dvfRefusal||'Aucune estimation statistique DVF disponible pour ce dossier.';
+  const basse=Math.max(1,Math.min(price,round(price*.85))),haute=Math.max(price,round(price*1.15));
+  result.innerHTML=`<div class="estimationValueMain"><div class="estimationValueLabel">Avis de valeur manuel — montant retenu par le conseiller</div><div class="estimationValueAmount">${fmt(price)}</div><div class="small">Montant saisi manuellement après examen des comparables ; aucune estimation statistique DVF n’a été produite</div></div><div class="estimationRange"><div><strong>Fourchette basse</strong><div class="estimationRangeAmount">${fmt(basse)}</div></div><div><strong>Fourchette haute</strong><div class="estimationRangeAmount">${fmt(haute)}</div></div></div><p class="estimationExplanation">Avis de valeur manuel, sans estimation statistique. Motif : ${esc(refusal)} Marge conventionnelle ±15 % autour du montant retenu, convention interne sans fondement statistique, arrondie au millier ; ce n’est pas un intervalle de confiance. Justification du conseiller : ${esc(reason)}</p>`;
+  result.dataset.adjusted='true';result.dataset.manualEstimate='true';result.dataset.dvfRefusal=refusal;delete result.dataset.manualStale;delete result.dataset.manualInvalidated;delete result.dataset.dvfProposal;
+  result.dataset.dvfMedian='';result.dataset.dvfCount='';result.dataset.calculationPending='false';
+  delete result.dataset.originalEstimate;delete result.dataset.dvfBase;delete result.dataset.rawDvfEstimate;delete result.dataset.unitValuation;
+  q('#validatedPrice').value=String(price);q('#validatedReason').value=reason;
+  status.textContent='Avis de valeur manuel validé : '+fmt(price)+' — '+reason+' (sans estimation statistique DVF)';
+  window.estimiaRecordPrice?.('retenu');
+  clearMarketEvidence();
+  renderMarketIndicators();displayAnnonces();if(roquesFound.length||found.length)loadRoques();
+  q('#validatedPrice').dispatchEvent(new Event('input',{bubbles:true}));
+  return;
+ }
  if(!result.dataset.originalEstimate){const read=el=>Number((el?.textContent||'').replace(/[^0-9,.-]/g,'').replace(',','.'));result.dataset.originalEstimate=JSON.stringify({centrale:read(result.querySelector('.estimationValueAmount')),basse:read(result.querySelectorAll('.estimationRangeAmount')[0]),haute:read(result.querySelectorAll('.estimationRangeAmount')[1])});}
- const original=JSON.parse(result.dataset.originalEstimate),round=n=>Math.round(n/1000)*1000;
+ const original=JSON.parse(result.dataset.originalEstimate);
  result.querySelector('.estimationValueAmount').textContent=fmt(price);
  result.querySelectorAll('.estimationRangeAmount')[0].textContent=fmt(Math.max(1,Math.min(price,round(price*.85))));
  result.querySelectorAll('.estimationRangeAmount')[1].textContent=fmt(Math.max(price,round(price*1.15)));
  result.querySelector('.estimationValueLabel').textContent='Estimation du bien — montant retenu';
- const subtitle=result.querySelector('.estimationValueMain .small');if(subtitle)subtitle.textContent='Montant retenu — marge conventionnelle ±15 %, arrondie au millier';
- result.dataset.adjusted='true';
- const warning=result.querySelector('.estimationExplanation');if(warning)warning.textContent='Estimation ajustée et validée. Marge conventionnelle ±15 %, sans lien avec la dispersion des ventes. Justification : '+reason;
+ const subtitle=result.querySelector('.estimationValueMain .small');if(subtitle)subtitle.textContent='Montant retenu — marge conventionnelle ±15 % (convention interne sans fondement statistique), arrondie au millier';
+ result.dataset.adjusted='true';delete result.dataset.manualEstimate;
+ const warning=result.querySelector('.estimationExplanation');if(warning)warning.textContent='Estimation ajustée et validée. Marge conventionnelle ±15 %, convention interne sans fondement statistique, sans lien avec la dispersion des ventes. Justification : '+reason;
  let ref=result.querySelector('.originalEstimateReference');if(!ref){ref=document.createElement('p');ref.className='originalEstimateReference small screenOnly';result.querySelector('.estimationRange').after(ref);}
  ref.textContent='Proposition initiale ESTIM’IA : '+fmt(original.centrale)+' — basse '+fmt(original.basse)+' / haute '+fmt(original.haute)+'. Référence conservée uniquement à l’écran.';
  q('#validatedPrice').value=String(price);q('#validatedReason').value=reason;
@@ -264,35 +481,50 @@ q('#validateRetainedEstimate')?.addEventListener('click',()=>{
  renderMarketIndicators();displayAnnonces();if(roquesFound.length||found.length)loadRoques();
  q('#validatedPrice').dispatchEvent(new Event('input',{bubbles:true}));
 });
-for(const id of ['#surfaceHab','#type','#cadCommune','#address','#notes','#correction','#propertyUnitsJSON'])q(id)?.addEventListener('input',()=>{
+for(const id of ['#surfaceHab','#surfaceCarrez','#type','#cadCommune','#address','#cadSection','#cadParcel','#notes','#correction','#propertyUnitsJSON'])q(id)?.addEventListener('input',()=>{
+ const wasValidated=!!(q('#validatedPrice')?.value||q('#estimationResults')?.dataset.manualEstimate==='true'||q('#estimationResults')?.dataset.adjusted==='true');
  if(q('#validatedPrice'))q('#validatedPrice').value='';if(q('#validatedReason'))q('#validatedReason').value='';
- if(q('#retainedEstimateText'))q('#retainedEstimateText').textContent='Le bien a été modifié : recalculer l’estimation avant validation.';
+ // V14.23 (B02) : l'ancien montant et son ancienne justification sont
+ // effacés des champs de saisie : aucune revalidation silencieuse après
+ // modification du bien, revalidation explicite exigée.
+ if(q('#estRetainedPrice'))q('#estRetainedPrice').value='';
+ if(q('#estAdjustmentReason'))q('#estAdjustmentReason').value='';
+ if(q('#retainedEstimateText'))q('#retainedEstimateText').textContent=wasValidated?'Le bien a été modifié : l’ancien montant validé est invalidé. Réexaminez le bien, puis revalidez explicitement un montant avec une nouvelle justification.':'Le bien a été modifié : recalculer l’estimation avant validation.';
  if(q('#qualityAdjustmentStatus'))q('#qualityAdjustmentStatus').textContent='';
- const result=q('#estimationResults');if(result){result.replaceChildren();result.dataset.dvfMedian='';result.dataset.dvfCount='';delete result.dataset.unitValuation;delete result.dataset.originalEstimate;delete result.dataset.adjusted;delete result.dataset.dvfBase;delete result.dataset.dvfInputKey;delete result.dataset.calculationPending;}
+ const result=q('#estimationResults');if(result){result.replaceChildren();result.dataset.dvfMedian='';result.dataset.dvfCount='';delete result.dataset.unitValuation;delete result.dataset.originalEstimate;delete result.dataset.adjusted;delete result.dataset.dvfBase;delete result.dataset.dvfInputKey;delete result.dataset.calculationPending;delete result.dataset.manualEstimate;delete result.dataset.dvfRefusal;delete result.dataset.dvfProposal;delete result.dataset.manualStale;if(wasValidated)result.dataset.manualInvalidated='true';clearMarketEvidence();}
  found=[];roquesFound=[];roquesReady=false;displayRoques();displayAnnonces();
 });
 document.addEventListener('estimia:condition-changed',()=>scheduleQuality());
 function scheduleQuality(){
- clearTimeout(qualityTimer);const result=q('#estimationResults');
- if(estimateTask){pendingQuality=true;result.dataset.calculationPending='true';return;}
+ clearTimeout(qualityTimer);qualityTimerEpoch=null;const result=q('#estimationResults');
+ if(result.dataset.manualEstimate==='true'){result.dataset.calculationPending='false';invalidateDvfProposal('État/travaux modifiés : la proposition DVF en attente est invalidée.');{result.dataset.manualStale='true';if(q('#estAdjustmentReason')&&q('#estAdjustmentReason').value===q('#validatedReason')?.value)q('#estAdjustmentReason').value='';q('#qualityAdjustmentStatus').textContent='État/travaux modifiés : l’avis de valeur manuel n’est pas recalculé automatiquement et doit être revalidé explicitement avec une nouvelle justification (montant inchangé ou révisé).';if(q('#retainedEstimateText'))q('#retainedEstimateText').textContent='Avis manuel à revalider après modification de l’état ou des travaux : nouvelle justification exigée.';}return;}
+ if(estimateTask&&estimateTaskEpoch===dvfCaseEpoch){pendingQualityEpoch=dvfCaseEpoch;result.dataset.calculationPending='true';return;}
  if(!result.dataset.dvfBase&&!result.querySelector('.estimationValueAmount')){q('#qualityAdjustmentStatus').textContent='Les ajustements sont enregistrés. Calculez les ventes DVF pour obtenir une première estimation.';return;}
  result.dataset.calculationPending='true';q('#estimationStatus').textContent=result.dataset.dvfBase?'Actualisation des montants avec les ajustements saisis…':'Rechargement de la base DVF de cet ancien dossier pour recalculer les ajustements…';
- qualityTimer=setTimeout(async()=>{const ok=await calculateEstimate({reuseBase:true});if(ok){renderMarketIndicators();displayAnnonces();if(roquesFound.length)loadRoques({calculate:false});}},220);
+ const timerEpoch=dvfCaseEpoch;qualityTimerEpoch=timerEpoch;
+ qualityTimer=setTimeout(async()=>{if(qualityTimerEpoch===timerEpoch)qualityTimerEpoch=null;if(timerEpoch!==dvfCaseEpoch)return;const ok=await calculateEstimate({reuseBase:true});if(ok&&timerEpoch===dvfCaseEpoch){renderMarketIndicators();displayAnnonces();if(roquesFound.length)loadRoques({calculate:false});}},220);
 }
 q('#estWorkBudget')?.addEventListener('input',()=>{const value=q('#estWorkBudget').value;if(value!==''&&Number(value)>=0)q('#estQualityMode').value='budget';else if(value===''&&q('#estQualityMode').value==='budget')q('#estQualityMode').value='etat';});
 q('#estQualityRate')?.addEventListener('input',()=>{if(q('#estQualityRate').value!=='')q('#estQualityMode').value='etat';});
 for(const id of qualityIds.filter(id=>!['#notes','#correction'].includes(id)))q(id)?.addEventListener('input',scheduleQuality);
 window.estimiaEnsureCurrentEstimate=async()=>{
- clearTimeout(qualityTimer);const result=q('#estimationResults');
+ const result=q('#estimationResults');
+ // V14.28 (G01) : la préparation de l'export ne recalcule jamais en
+ // silence par-dessus un montant validé : elle refuse proprement, en
+ // préservant montant et justification, et laisse le recalcul en attente
+ // se terminer ; revalidation explicite ensuite.
+ if(result.dataset.calculationPending==='true'&&result.dataset.manualEstimate!=='true'&&q('#validatedPrice')?.value)throw Error('Recalcul à actualiser en attente : l’export est refusé pour ne pas effacer en silence le montant validé et sa justification. Attendez la fin du recalcul, puis revalidez explicitement le montant avant l’impression ou le téléchargement.');
+ if(result.dataset.manualEstimate==='true')result.dataset.calculationPending='false';
+ clearTimeout(qualityTimer);qualityTimerEpoch=null;
  if(result.dataset.calculationPending==='true'){
-  if(estimateTask)await estimateTask;
+  if(estimateTask&&estimateTaskEpoch===dvfCaseEpoch)await estimateTask;
   if(result.dataset.calculationPending==='true')await calculateEstimate({reuseBase:true});
   if(result.dataset.calculationPending==='true')throw Error('Les ajustements ne permettent pas un calcul valide. Corrigez-les avant l’impression ou le téléchargement.');
  }
 };
 q('#estCondition')?.addEventListener('input',()=>{q('#estCondition').dataset.qualityManual='true';});
 for(const id of qualityIds)q(id)?.addEventListener('change',()=>q(id).dispatchEvent(new Event('input',{bubbles:true})));
-document.addEventListener('estimia:estimation-restored',()=>{if(q('#estimationResults')?.dataset.calculationPending==='true')scheduleQuality();renderMarketIndicators();if(q('#retainedEstimateText'))q('#retainedEstimateText').textContent=q('#estimationResults')?.dataset.adjusted==='true'?'Estimation modifiée restaurée : '+fmt(Number(q('#validatedPrice')?.value||0)):'';});
+document.addEventListener('estimia:estimation-restored',()=>{invalidateDvfProposal('Proposition DVF restaurée retirée : relancez le calcul DVF pour obtenir une proposition à jour ; votre avis manuel est conservé.');if(q('#estimationResults')?.dataset.calculationPending==='true')scheduleQuality();renderMarketIndicators();if(q('#retainedEstimateText'))q('#retainedEstimateText').textContent=q('#estimationResults')?.dataset.manualEstimate==='true'?'Avis de valeur manuel restauré : '+fmt(Number(q('#validatedPrice')?.value||0))+' (sans estimation statistique DVF)':q('#estimationResults')?.dataset.adjusted==='true'?'Estimation modifiée restaurée : '+fmt(Number(q('#validatedPrice')?.value||0)):'';});
 function safeAnnonceUrl(value){
  try{const u=new URL(value);return ['https:','http:'].includes(u.protocol)?u.href:'';}catch{return '';}
 }

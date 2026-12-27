@@ -1,0 +1,330 @@
+{
+ "commentaire": "ESTIM'IA V14.21 — lexique immobilier du mode dictée. Chargement tolérant : si ce fichier est absent ou illisible, l'application fonctionne comme avant. Corrections sûres uniquement, contexte fermé, aucun nom propre corrigé automatiquement.",
+ "corrections_contextuelles": [
+  {
+   "contexte": "maison|villa",
+   "fenetre": 60,
+   "motif": "\\bplein\\s+pied\\b",
+   "remplacement": "plain-pied"
+  },
+  {
+   "contexte": "toujours",
+   "motif": "\\bthé\\s+([1-9])\\b(?=\\s+(?:de|fait|mesure)\\s+\\d)",
+   "remplacement": "T$1"
+  }
+ ],
+ "corrections_sures": [
+  {
+   "contexte": "toujours",
+   "motif": "\\bloi\\s+(?:caresse|carrés?|carrez)(?![a-zà-ÿ])",
+   "remplacement": "loi Carrez"
+  },
+  {
+   "contexte": "toujours",
+   "motif": "\\bsurface\\s+(?:caresse|carrés?)(?![a-zà-ÿ])",
+   "remplacement": "surface Carrez"
+  },
+  {
+   "contexte": "toujours",
+   "motif": "\\btout(?:e)?\\s+à\\s+l['’ ]égout\\b",
+   "remplacement": "tout-à-l'égout"
+  },
+  {
+   "contexte": "toujours",
+   "motif": "\\brez\\s+de\\s+chaussée\\b",
+   "remplacement": "rez-de-chaussée"
+  },
+  {
+   "contexte": "toujours",
+   "motif": "\\brez\\s+de\\s+jardin\\b",
+   "remplacement": "rez-de-jardin"
+  },
+  {
+   "contexte": "toujours",
+   "motif": "\\bpool\\s+house\\b",
+   "remplacement": "pool-house"
+  },
+  {
+   "contexte": "toujours",
+   "motif": "\\bpoulouse\\b",
+   "remplacement": "pool-house"
+  },
+  {
+   "contexte": "toujours",
+   "motif": "\\bkitchinette\\b",
+   "remplacement": "kitchenette"
+  },
+  {
+   "contexte": "toujours",
+   "motif": "\\bmètres?\\s+carré(?![a-zà-ÿ])",
+   "remplacement": "mètres carrés"
+  },
+  {
+   "contexte": "toujours",
+   "motif": "\\bplain\\s+pied\\b",
+   "remplacement": "plain-pied"
+  },
+  {
+   "contexte": "toujours",
+   "motif": "\\bd\\s*p\\s*e\\s+([a-g])\\b",
+   "remplacement": "DPE $1"
+  },
+  {
+   "contexte": "toujours",
+   "motif": "\\br\\s+plus\\s+([1-9])\\b",
+   "remplacement": "R+$1"
+  },
+  {
+   "contexte": "toujours",
+   "motif": "\\bremise\\s+(?:énormes?|en\\s+normes?)\\s+électriques?\\b",
+   "remplacement": "remise aux normes électriques"
+  },
+  {
+   "motif": "\\bair\\s+plus\\s+un\\b",
+   "remplacement": "R+1",
+   "contexte": "toujours"
+  },
+  {
+   "motif": "\\bair\\s+plus\\s+deux\\b",
+   "remplacement": "R+2",
+   "contexte": "toujours"
+  },
+  {
+   "motif": "\\br\\s+plus\\s+un\\b",
+   "remplacement": "R+1",
+   "contexte": "toujours"
+  },
+  {
+   "motif": "\\br\\s+plus\\s+deux\\b",
+   "remplacement": "R+2",
+   "contexte": "toujours"
+  }
+ ],
+ "phrases_boost": [
+  {
+   "phrase": "maison de village",
+   "poids": 8
+  },
+  {
+   "phrase": "villa de plain-pied",
+   "poids": 8
+  },
+  {
+   "phrase": "appartement en copropriété",
+   "poids": 8
+  },
+  {
+   "phrase": "immeuble de rapport",
+   "poids": 8
+  },
+  {
+   "phrase": "terrain constructible viabilisé",
+   "poids": 8
+  },
+  {
+   "phrase": "terrain non viabilisé",
+   "poids": 8
+  },
+  {
+   "phrase": "terrain de loisirs",
+   "poids": 7
+  },
+  {
+   "phrase": "garage fermé",
+   "poids": 7
+  },
+  {
+   "phrase": "mètres carrés habitables",
+   "poids": 10
+  },
+  {
+   "phrase": "surface habitable",
+   "poids": 9
+  },
+  {
+   "phrase": "loi Carrez",
+   "poids": 10
+  },
+  {
+   "phrase": "surface Carrez",
+   "poids": 9
+  },
+  {
+   "phrase": "emprise au sol",
+   "poids": 7
+  },
+  {
+   "phrase": "pièce de vie",
+   "poids": 7
+  },
+  {
+   "phrase": "séjour cathédrale",
+   "poids": 7
+  },
+  {
+   "phrase": "suite parentale",
+   "poids": 7
+  },
+  {
+   "phrase": "salle d'eau",
+   "poids": 7
+  },
+  {
+   "phrase": "WC séparé",
+   "poids": 7
+  },
+  {
+   "phrase": "cave voûtée",
+   "poids": 8
+  },
+  {
+   "phrase": "garage souterrain",
+   "poids": 8
+  },
+  {
+   "phrase": "sous-sol total",
+   "poids": 7
+  },
+  {
+   "phrase": "combles aménagés",
+   "poids": 7
+  },
+  {
+   "phrase": "mezzanine",
+   "poids": 6
+  },
+  {
+   "phrase": "buanderie",
+   "poids": 6
+  },
+  {
+   "phrase": "cellier",
+   "poids": 6
+  },
+  {
+   "phrase": "pool-house",
+   "poids": 7
+  },
+  {
+   "phrase": "loggia",
+   "poids": 6
+  },
+  {
+   "phrase": "véranda",
+   "poids": 6
+  },
+  {
+   "phrase": "dépendance",
+   "poids": 6
+  },
+  {
+   "phrase": "pompe à chaleur air-eau",
+   "poids": 9
+  },
+  {
+   "phrase": "pompe à chaleur air-air réversible",
+   "poids": 9
+  },
+  {
+   "phrase": "chaudière gaz à condensation",
+   "poids": 9
+  },
+  {
+   "phrase": "chauffage au fioul",
+   "poids": 8
+  },
+  {
+   "phrase": "chauffage électrique individuel",
+   "poids": 8
+  },
+  {
+   "phrase": "poêle à granulés",
+   "poids": 8
+  },
+  {
+   "phrase": "insert à bois",
+   "poids": 7
+  },
+  {
+   "phrase": "double vitrage",
+   "poids": 7
+  },
+  {
+   "phrase": "tout-à-l'égout",
+   "poids": 8
+  },
+  {
+   "phrase": "fosse septique",
+   "poids": 7
+  },
+  {
+   "phrase": "assainissement autonome",
+   "poids": 7
+  },
+  {
+   "phrase": "remise aux normes électriques",
+   "poids": 8
+  },
+  {
+   "phrase": "charges de copropriété",
+   "poids": 8
+  },
+  {
+   "phrase": "taxe foncière",
+   "poids": 7
+  },
+  {
+   "phrase": "frais d'agence inclus",
+   "poids": 7
+  },
+  {
+   "phrase": "hors charges",
+   "poids": 6
+  },
+  {
+   "phrase": "à rafraîchir",
+   "poids": 6
+  },
+  {
+   "phrase": "à rénover",
+   "poids": 6
+  },
+  {
+   "phrase": "à réhabiliter",
+   "poids": 6
+  },
+  {
+   "phrase": "bon état général",
+   "poids": 6
+  },
+  {
+   "phrase": "ravalement voté",
+   "poids": 6
+  },
+  {
+   "phrase": "certificat d'urbanisme",
+   "poids": 7
+  },
+  {
+   "phrase": "zone constructible du PLU",
+   "poids": 7
+  },
+  {
+   "phrase": "mitoyenneté",
+   "poids": 6
+  },
+  {
+   "phrase": "rez-de-chaussée",
+   "poids": 8
+  },
+  {
+   "phrase": "rez-de-jardin",
+   "poids": 7
+  },
+  {
+   "phrase": "plain-pied",
+   "poids": 8
+  }
+ ],
+ "version": 1
+}
