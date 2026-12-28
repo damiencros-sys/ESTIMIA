@@ -9,7 +9,10 @@ import os, json, uuid, urllib.request, urllib.error, urllib.parse, mimetypes, re
 
 BASE=Path(__file__).resolve().parent
 DATA=BASE/"data"; DATA.mkdir(exist_ok=True)
-app=FastAPI(title="ESTIM’IA V14.19",docs_url=None,redoc_url=None,openapi_url=None)
+# V14.29 : source unique de version — étiquette d'interface, titre et pieds de
+# page Word/PDF en dérivent ; ne plus jamais écrire la version en dur ailleurs.
+APP_VERSION='14.29'
+app=FastAPI(title=f"ESTIM’IA V{APP_VERSION}",docs_url=None,redoc_url=None,openapi_url=None)
 app.mount("/static",StaticFiles(directory=BASE/"static"),name="static")
 
 # V14.19: credentials stay in Render environment variables, never in the ZIP.
@@ -125,7 +128,11 @@ async def _access_guard(request,call_next):
     return response
 
 @app.get("/")
-def home(): return FileResponse(BASE/"static"/"index.html",headers={"Cache-Control":"no-store, no-cache, must-revalidate", "Pragma":"no-cache"})
+def home():
+    # V14.29 : l'étiquette de version vient d'APP_VERSION, source unique.
+    page=(BASE/"static"/"index.html").read_text(encoding="utf-8")
+    page=re.sub(r'(class="estVersion">)V[0-9.]+(<)',r'\g<1>V'+APP_VERSION+r'\g<2>',page,count=1)
+    return HTMLResponse(page,headers={"Cache-Control":"no-store, no-cache, must-revalidate", "Pragma":"no-cache"})
 
 
 def get_json(url, timeout=20):
@@ -806,7 +813,7 @@ def word_export(p:WordPayload):
 
     # footer + page number field
     footer=sec.footer.paragraphs[0]; footer.alignment=WD_ALIGN_PARAGRAPH.CENTER
-    fr=footer.add_run(_dossier_advisor(p)[1]+' • ESTIM’IA 14.19 / méthode 1.0 • Page '); fr.font.size=Pt(8); fr.font.color.rgb=RGBColor(0x77,0x77,0x77)
+    fr=footer.add_run(_dossier_advisor(p)[1]+f' • ESTIM’IA {APP_VERSION} / méthode 1.0 • Page '); fr.font.size=Pt(8); fr.font.color.rgb=RGBColor(0x77,0x77,0x77)
     fld=OxmlElement('w:fldSimple'); fld.set(qn('w:instr'),'PAGE'); footer._p.append(fld)
     footer.add_run(' / ');total=OxmlElement('w:fldSimple');total.set(qn('w:instr'),'NUMPAGES');footer._p.append(total)
 
@@ -945,7 +952,7 @@ def pdf_export(p:WordPayload):
         story.append(KeepTogether(client_blocks[-2:]))
     # Individual paragraphs and table rows paginate naturally; headings stay with the next block.
     def footer(canvas,docx):
-        canvas.saveState();canvas.setFont('Helvetica',7);canvas.setFillColor(colors.HexColor('#777777'));canvas.drawCentredString(A4[0]/2,7*mm,f'{_dossier_advisor(p)[1]} - ESTIM’IA 14.19 / méthode 1.0 - Page {docx.page}');canvas.restoreState()
+        canvas.saveState();canvas.setFont('Helvetica',7);canvas.setFillColor(colors.HexColor('#777777'));canvas.drawCentredString(A4[0]/2,7*mm,f'{_dossier_advisor(p)[1]} - ESTIM’IA {APP_VERSION} / méthode 1.0 - Page {docx.page}');canvas.restoreState()
     doc.build(story,onFirstPage=footer,onLaterPages=footer);out.seek(0)
     safe=re.sub(r'[^A-Za-z0-9_-]+','_',p.owner or p.address or 'bien').strip('_') or 'bien'
     return StreamingResponse(out,media_type='application/pdf',headers={'Content-Disposition':f'attachment; filename="Dossier_estimation_{safe}.pdf"'})
@@ -1314,7 +1321,7 @@ def estimation_dvf(commune: str, type_bien: str, surface: float):
     if len(selected)<3:
         return {'status':'insuffisant','message':'Prix trop dispersés : estimation automatique impossible.',
                 'source':source_url,'comparables':candidates[:30],'diagnostics':diagnostics}
-    m=mid(sorted(c['prix_m2'] for c in selected)); rnd=lambda x:round(x/1000)*1000
+    m=mid(sorted(c['prix_m2'] for c in selected)); rnd=lambda x:math.floor(x/1000+0.5+1e-9)*1000  # V14.29 : demi-millier supérieur, comme le client
     return {'status':'indicatif','source':source_url,'source_nom':source_name,
             'comparables':selected[:30],'nombre':len(selected),'diagnostics':diagnostics,
             'periode_debut':min(str(c.get('date','')) for c in selected),'periode_fin':max(str(c.get('date','')) for c in selected),
