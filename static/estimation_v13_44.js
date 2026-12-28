@@ -1,6 +1,9 @@
 (function(){
 const q=s=>document.querySelector(s);
 const fmt=n=>Number(n).toLocaleString('fr-FR',{style:'currency',currency:'EUR',maximumFractionDigits:0});
+// V14.29 : arrondi au millier, demi-millier supérieur. Math.round(90000*1.15/1000)
+// donnait 103 (103499,999… en virgule flottante) au lieu de 104.
+const round1000=n=>Math.floor(n/1000+0.5+1e-9)*1000;
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const transactionDataset='https://www.data.gouv.fr/datasets/demandes-de-valeurs-foncieres-geolocalisees';
 window.estimiaTransactionSourceUrl=value=>{
@@ -36,14 +39,14 @@ function unitBudgetQuality(d,c){
  for(const[k,v]of active){if(!d.unitBases.some(x=>(x.unit.key||x.unit.label)===k))throw Error('Un budget concerne un logement retiré : vérifiez les ajustements par logement');if(!Number.isFinite(Number(v.budget))||v.budget===''||Number(v.budget)<0||!String(v.reason||'').trim())throw Error('Budget par logement : montant positif ou nul et justification requis');}
  const components=[],notes=[],sums={centrale:0,basse:0,haute:0};
  for(const x of d.unitBases){const key=x.unit.key||x.unit.label,v=settings[key],budget=v?.method==='budget'?Number(v.budget):null,state=c.unitStates[key]||c.unitStates[key.split(' ')[0]],rate=budget!==null?0:state?(/réhabiliter/.test(state)?-25:/rénover/.test(state)?-15:/rafraîchir/.test(state)?-5:0):c.rate;for(const k of Object.keys(sums)){const amount=Number(x.value[k])*(1+rate/100)-(budget||0);if(amount<=0)throw Error('Travaux supérieurs à la valeur disponible pour '+x.unit.label);sums[k]+=amount;}const delta=budget!==null?-budget:Number(x.value.centrale)*rate/100;components.push([x.unit.label+' — '+(budget!==null?'budget net remplaçant l’état ; '+v.reason:'correction d’état '+rate+' %'),delta]);notes.push(x.unit.label+' : '+(budget!==null?fmt(budget)+' de travaux nets, sans décote d’état supplémentaire. '+v.reason:rate+' % selon l’état'))}
- if(c.other)components.push(['Autre ajustement déclaré',c.other]);for(const k of Object.keys(sums)){sums[k]=Math.round((sums[k]+c.other)/1000)*1000;if(sums[k]<=0)throw Error('Les corrections dépassent la valeur disponible');}const before=Number(d.centrale)+components.reduce((a,r)=>a+r[1],0);if(sums.centrale!==before)components.push(['Arrondi de la valeur centrale',sums.centrale-before]);const note=notes.join(' ; ')+(c.reason?' ; '+c.reason:'')+'. Hypothèses à vérifier sur les comparables et les devis.';return {...d,...sums,qualityComponents:components,qualityChanged:true,qualityNote:note,avertissement:(d.avertissement||'')+' '+note};
+ if(c.other)components.push(['Autre ajustement déclaré',c.other]);for(const k of Object.keys(sums)){sums[k]=round1000(sums[k]+c.other);if(sums[k]<=0)throw Error('Les corrections dépassent la valeur disponible');}const before=Number(d.centrale)+components.reduce((a,r)=>a+r[1],0);if(sums.centrale!==before)components.push(['Arrondi de la valeur centrale',sums.centrale-before]);const note=notes.join(' ; ')+(c.reason?' ; '+c.reason:'')+'. Hypothèses à vérifier sur les comparables et les devis.';return {...d,...sums,qualityComponents:components,qualityChanged:true,qualityNote:note,avertissement:(d.avertissement||'')+' '+note};
 }
 function adjustQuality(d,c){
  const byUnit=d.unitBases?.length?unitBudgetQuality(d,c):null;if(byUnit)return byUnit;
  const factor=c.mode==='etat'?1+c.rate/100:1,cost=c.mode==='budget'?c.budget:0;
  const scoped=c.mode==='etat'&&d.unitBases?.length>1&&Object.keys(c.unitStates).length>0;
  const rateFor=u=>{const state=c.unitStates[u.key]||c.unitStates[u.key.split(' ')[0]]||'';return /réhabiliter/.test(state)?-25:/rénover/.test(state)?-15:/rafraîchir/.test(state)?-5:0;};
- const calc=(value,key)=>Math.round(((scoped?d.unitBases.reduce((v,x)=>v+Number(x.value[key])*(1+rateFor(x.unit)/100),0):Number(value)*factor)-cost+c.other)/1000)*1000;
+ const calc=(value,key)=>round1000((scoped?d.unitBases.reduce((v,x)=>v+Number(x.value[key])*(1+rateFor(x.unit)/100),0):Number(value)*factor)-cost+c.other);
  const values={centrale:calc(d.centrale,'centrale'),basse:calc(d.basse,'basse'),haute:calc(d.haute,'haute')};
  if(Object.values(values).some(x=>!Number.isFinite(x)||x<=0))throw Error('Les corrections dépassent la valeur disponible. Revoyez les comparables et les travaux ; aucun montant nul ou négatif n’est retenu');
  // Preserve exact DVF values when there is no correction.
@@ -250,7 +253,7 @@ async function performEstimate(reuseBase=false){
    else{result.replaceChildren();result.dataset.calculationPending='false';status.textContent=result.dataset.dvfRefusal+' Vous pouvez saisir ci-dessous un avis de valeur manuel justifié, après examen des comparables.';}
    clearMarketEvidence();return false;
   }
-  const rawDvf={centrale:d.centrale,basse:d.basse,haute:d.haute},rawBase=JSON.parse(JSON.stringify(d));d=adjustQuality(d,quality);d.basse=Math.round(d.centrale*.85/1000)*1000;d.haute=Math.round(d.centrale*1.15/1000)*1000;
+  const rawDvf={centrale:d.centrale,basse:d.basse,haute:d.haute},rawBase=JSON.parse(JSON.stringify(d));d=adjustQuality(d,quality);d.basse=round1000(d.centrale*.85);d.haute=round1000(d.centrale*1.15);
   // V14.23 (B07) : un DVF réussi après avis manuel devient une proposition
   // au choix de Damien ; l'avis manuel et son montant validé sont conservés
   // tant qu'il n'a pas explicitement accepté la proposition.
@@ -378,7 +381,7 @@ function renderMarketIndicators(){
 }
 q('#validateRetainedEstimate')?.addEventListener('click',()=>{
  const status=q('#retainedEstimateText'),price=Number(q('#estRetainedPrice')?.value||0),reason=(q('#estAdjustmentReason')?.value||'').trim();
- const result=q('#estimationResults'),round=n=>Math.round(n/1000)*1000;
+ const result=q('#estimationResults'),round=round1000;
  if(!(price>0&&price<=10000000)){status.textContent='Saisissez un montant positif valide.';return;}
  if(!reason){status.textContent='Indiquez la justification de votre décision avant de valider.';return;}
  // V14.23 (B07) : pas de validation pendant une requête DVF en cours, ni
