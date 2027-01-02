@@ -68,7 +68,7 @@ function applyLexiqueCorrections(text,lexique){
 }
 function loadEstimiaLexique(){
   try{
-    fetch('/static/lexique_immobilier.json?v=14.23')
+    fetch('/static/lexique_immobilier.json?v=14.30')
       .then(r=>r.ok?r.json():null)
       .then(j=>{if(j&&typeof j==='object')estimiaLexique=j;})
       .catch(()=>{estimiaLexique=null;});
@@ -147,6 +147,27 @@ function appendTranscript(text){
 
 
 let liveFinal='',liveInterim='',liveBefore='',recordStopping=false;
+// V14.30 : état d'erreur et de repli de la dictée. Le lexique envoyé à
+// recognition.phrases peut faire échouer le moteur de façon asynchrone
+// (erreur phrases-not-supported, non couverte par le try/catch synchrone) :
+// on réessaie alors une seule fois, avec une instance propre sans lexique.
+// L'erreur réelle reste affichée après onend au lieu d'être écrasée par
+// « Aucune parole reconnue dans cette séquence ».
+let dictationError=null,dictationUsedPhrases=false,dictationFallbackTried=false,dictationPendingFallback=false,dictationBaseFinal='';
+const DICTATION_ERRORS={
+ 'not-allowed':'Micro non autorisé pour ce site. Vérifie l’autorisation du micro dans Chrome.',
+ 'service-not-allowed':'Service de reconnaissance vocale non autorisé.',
+ 'no-speech':'Aucune parole détectée.',
+ 'network':'Reconnaissance vocale indisponible (réseau ou service Chrome injoignable).',
+ 'audio-capture':'Micro introuvable ou inaccessible. Vérifie le casque/micro sélectionné.',
+ 'phrases-not-supported':'Lexique immobilier non pris en charge par le moteur de reconnaissance.',
+ 'language-not-supported':'Langue de dictée non prise en charge par ce navigateur.',
+ 'bad-grammar':'Grammaire de reconnaissance refusée par le moteur.',
+ 'aborted':'Dictée interrompue.'
+};
+function dictationErrorMessage(code){
+ return '⚠️ '+(DICTATION_ERRORS[code]||'Erreur de dictée.')+' (code : '+code+')';
+}
 function recordingButtons(mode){
  const start=$('#record'),stop=$('#finishDictation'),again=$('#newDictation');
  const hasText=!!$('#notes')?.value?.trim()||dictationHistory.length>0;
@@ -157,16 +178,128 @@ function recordingButtons(mode){
 
 }
 function commitCurrentDictation(){
- const text=(liveFinal+' '+liveInterim).trim();
- liveFinal='';liveInterim='';
+ const text=(dictationBaseFinal+' '+liveFinal+' '+liveInterim).trim();
+ const error=dictationError;
+ liveFinal='';liveInterim='';dictationBaseFinal='';dictationError=null;
+ dictationUsedPhrases=false;dictationFallbackTried=false;dictationPendingFallback=false;
  if(text){
    // Append only once; preserve the previous text and any manual corrections.
    appendTranscript(text);
+ }
+ if(error){
+   // V14.30 : l'erreur reste visible, même si un texte partiel est conservé.
+   setStatus('#recordStatus',dictationErrorMessage(error)+(text?' Séquence partielle conservée.':' Réessaie la dictée ou écris le texte.'));
+ }else if(text){
    setStatus('#recordStatus','✓ Séquence enregistrée. Tu peux ajouter une nouvelle dictée.');
  }else{
    setStatus('#recordStatus','Aucune parole reconnue dans cette séquence.');
  }
  recordingButtons('ready');
+}
+function startRecognition(usePhrases){
+ const instance=new SpeechRecognition();
+ recognition=instance;
+ instance.lang='fr-FR';instance.continuous=true;instance.interimResults=true;
+ dictationUsedPhrases=false;
+ if(usePhrases){
+   // V14.20 : boosting du vocabulaire immobilier si le navigateur le permet
+   // (SpeechRecognitionPhrase, Chrome récent). Détection de fonctionnalité.
+   try{
+     const Phrase=window.SpeechRecognitionPhrase;
+     const boost=estimiaLexique&&Array.isArray(estimiaLexique.phrases_boost)?estimiaLexique.phrases_boost:[];
+     if(Phrase&&boost.length&&'phrases' in instance){
+       instance.phrases=boost
+         .filter(p=>p&&typeof p.phrase==='string'&&p.phrase.trim())
+         .map(p=>new Phrase(p.phrase,Number(p.poids)>0?Number(p.poids):5));
+       dictationUsedPhrases=true;
+     }
+   }catch{
+     // V14.30 : l'ajout des phrases a échoué immédiatement : instance propre
+     // sans phrases, plutôt que de démarrer une instance à l'état incertain.
+     dictationFallbackTried=true;
+     return startRecognition(false);
+   }
+ }
+ instance.onstart=()=>{
+   if(recognition!==instance)return;
+   recognizing=true;recordingButtons('recording');
+   setStatus('#recordStatus','🎙️ Démarrage de la dictée…');
+ };
+ instance.onaudiostart=()=>{
+   if(recognition!==instance)return;
+   setStatus('#recordStatus','🎙️ Micro ouvert. Parle normalement, puis termine et enregistre.');
+ };
+ instance.onspeechstart=()=>{
+   if(recognition!==instance)return;
+   setStatus('#recordStatus','🎙️ Parole détectée…');
+ };
+ instance.onresult=event=>{
+   if(recognition!==instance)return;
+   // Rebuild from all current results, avoiding duplicate interim/final fragments.
+   let final='',interim='';
+   for(let i=0;i<event.results.length;i++){
+     const r=event.results[i],t=r[0].transcript;
+     if(r.isFinal)final+=t+' ';else interim+=t+' ';
+   }
+   liveFinal=final;liveInterim=interim;
+   const preview=(dictationBaseFinal+' '+final+' '+interim).trim();
+   $('#notes').value=(liveBefore.trim()+' '+preview).trim();
+   setStatus('#recordStatus','🎙️ Texte reçu… Clique sur « Terminer et enregistrer » pour conserver cette séquence.');
+ };
+ instance.onerror=event=>{
+   if(recognition!==instance)return;
+   const code=event&&event.error?String(event.error):'unknown';
+   if(code==='phrases-not-supported'&&dictationUsedPhrases&&!dictationFallbackTried&&!recordStopping){
+     // V14.30 : repli unique sans lexique, déclenché à onend (le moteur
+     // envoie toujours onend après onerror) pour ne pas démarrer une
+     // deuxième reconnaissance par-dessus la première.
+     dictationPendingFallback=true;
+     setStatus('#recordStatus','🎙️ Lexique non pris en charge, nouvel essai sans lexique…');
+     return;
+   }
+   if(code==='aborted'&&recordStopping)return; // arrêt manuel : pas une erreur
+   dictationError=code;
+   setStatus('#recordStatus',dictationErrorMessage(code));
+ };
+ instance.onend=()=>{
+   if(recognition!==instance||instance._estimiaEnded)return;
+   instance._estimiaEnded=true;
+   if(dictationPendingFallback&&!recordStopping){
+     dictationPendingFallback=false;dictationFallbackTried=true;
+     // Conserver le texte déjà reconnu avant le repli, sans le dupliquer :
+     // la nouvelle instance repart de zéro, on met l'acquis de côté.
+     dictationBaseFinal=(dictationBaseFinal+' '+liveFinal+' '+liveInterim).trim();
+     liveFinal='';liveInterim='';
+     $('#notes').value=(liveBefore.trim()+' '+dictationBaseFinal).trim();
+     setStatus('#recordStatus','🎙️ Démarrage de la dictée sans lexique…');
+     startRecognition(false);
+     return;
+   }
+   recognizing=false;recordStopping=false;
+   // Remove live preview before appendTranscript, which adds the complete segment once.
+   $('#notes').value=liveBefore;
+   commitCurrentDictation();
+ };
+ recognizing=true;recordStopping=false;recordingButtons('recording');
+ setStatus('#recordStatus','🎙️ Démarrage de la dictée…');
+ try{instance.start()}catch(e){
+   if(dictationUsedPhrases&&!dictationFallbackTried){
+     dictationFallbackTried=true;
+     dictationBaseFinal=(dictationBaseFinal+' '+liveFinal+' '+liveInterim).trim();
+     liveFinal='';liveInterim='';
+     startRecognition(false);
+     return;
+   }
+   recognizing=false;recordStopping=false;
+   $('#notes').value=liveBefore;
+   const partial=(dictationBaseFinal+' '+liveFinal+' '+liveInterim).trim();
+   if(partial){dictationError='start-failed';commitCurrentDictation();}
+   else{
+     dictationError=null;dictationUsedPhrases=false;dictationFallbackTried=false;dictationPendingFallback=false;dictationBaseFinal='';
+     recordingButtons('ready');
+     setStatus('#recordStatus','Impossible de démarrer : '+e.message);
+   }
+ }
 }
 function beginDictation(){
  if(recognizing||recordStopping)return;
@@ -180,47 +313,8 @@ function beginDictation(){
    persistDictations();renderHistory();
  }
  liveFinal='';liveInterim='';liveBefore=$('#notes').value;
- recognition=new SpeechRecognition();
- recognition.lang='fr-FR';recognition.continuous=true;recognition.interimResults=true;
- // V14.20 : boosting du vocabulaire immobilier si le navigateur le permet
- // (SpeechRecognitionPhrase, Chrome récent). Détection de fonctionnalité et
- // repli silencieux : sans l'API ou sans lexique, dictée inchangée.
- try{
-   const Phrase=window.SpeechRecognitionPhrase;
-   const boost=estimiaLexique&&Array.isArray(estimiaLexique.phrases_boost)?estimiaLexique.phrases_boost:[];
-   if(Phrase&&boost.length&&'phrases' in recognition){
-     recognition.phrases=boost
-       .filter(p=>p&&typeof p.phrase==='string'&&p.phrase.trim())
-       .map(p=>new Phrase(p.phrase,Number(p.poids)>0?Number(p.poids):5));
-   }
- }catch{/* boosting indisponible : dictée standard */}
- recognition.onstart=()=>{
-   recognizing=true;recordStopping=false;recordingButtons('recording');
-   setStatus('#recordStatus','🎙️ Dictée en cours… Parle normalement, puis termine et enregistre.');
- };
- recognition.onresult=event=>{
-   // Rebuild from all current results, avoiding duplicate interim/final fragments.
-   let final='',interim='';
-   for(let i=0;i<event.results.length;i++){
-     const r=event.results[i],t=r[0].transcript;
-     if(r.isFinal)final+=t+' ';else interim+=t+' ';
-   }
-   liveFinal=final;liveInterim=interim;
-   const preview=(final+' '+interim).trim();
-   $('#notes').value=(liveBefore.trim()+' '+preview).trim();
-   setStatus('#recordStatus','🎙️ Dictée en cours… Clique sur « Terminer et enregistrer » pour conserver cette séquence.');
- };
- recognition.onerror=event=>{
-   const map={'not-allowed':'Micro non autorisé.','no-speech':'Aucune parole détectée.','network':'Reconnaissance vocale indisponible.'};
-   setStatus('#recordStatus',map[event.error]||('Erreur : '+event.error));
- };
- recognition.onend=()=>{
-   recognizing=false;recordStopping=false;
-   // Remove live preview before appendTranscript, which adds the complete segment once.
-   $('#notes').value=liveBefore;
-   commitCurrentDictation();
- };
- try{recognition.start()}catch(e){recognizing=false;recordStopping=false;recordingButtons('ready');setStatus('#recordStatus','Impossible de démarrer : '+e.message)}
+ dictationError=null;dictationUsedPhrases=false;dictationFallbackTried=false;dictationPendingFallback=false;dictationBaseFinal='';
+ startRecognition(true);
 }
 $('#record').addEventListener('click',beginDictation);
 $('#newDictation')?.addEventListener('click',beginDictation);

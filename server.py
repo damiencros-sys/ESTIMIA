@@ -11,7 +11,7 @@ BASE=Path(__file__).resolve().parent
 DATA=BASE/"data"; DATA.mkdir(exist_ok=True)
 # V14.29 : source unique de version — étiquette d'interface, titre et pieds de
 # page Word/PDF en dérivent ; ne plus jamais écrire la version en dur ailleurs.
-APP_VERSION='14.29'
+APP_VERSION='14.30'
 app=FastAPI(title=f"ESTIM’IA V{APP_VERSION}",docs_url=None,redoc_url=None,openapi_url=None)
 app.mount("/static",StaticFiles(directory=BASE/"static"),name="static")
 
